@@ -2,7 +2,7 @@
 
     python assets/make_icon.py
 
-输出 assets/offerlib.ico（快捷方式用）、assets/offerlib.png 和 web/icon.png（网页 favicon）。
+输出 assets/offerlib-cards.ico（快捷方式用）、assets/offerlib.png 和 web/icon.png（网页 favicon）。
 """
 
 from pathlib import Path
@@ -78,7 +78,7 @@ def build() -> Image.Image:
 
 if __name__ == "__main__":
     big = build()
-    big.save(HERE / "offerlib.ico", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
+    big.save(HERE / "offerlib-cards.ico", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
     big.resize((256, 256), Image.LANCZOS).save(HERE / "offerlib.png")
     big.resize((128, 128), Image.LANCZOS).save(HERE.parent / "web" / "icon.png")
     # 预览：各尺寸并排（深浅两种底）
