@@ -637,7 +637,7 @@ function questionView(q) {
     : "";
   const pstats = q.points.length ? srs.pointStats(q) : [];
   const points = q.points.length
-    ? `<div class="card"><h3>得分点（${q.points.length}）<span style="font-weight:400;color:var(--text-3)">复习时只考这些，全中才升 ✅</span></h3><ol class="points">${q.points
+    ? `<div class="card"><h3>得分点（${q.points.length}）<span style="font-weight:400;color:var(--text-3)">复习时只考这些，全中 ✅，过半 🟡，不到一半 ❌</span></h3><ol class="points">${q.points
         .map((p, i) => {
           const s = pstats[i];
           const cls = !s.tries ? "" : s.hit === s.tries ? "good" : s.hit / s.tries < 0.5 ? "bad" : "mid";
@@ -1136,7 +1136,7 @@ function cardHome() {
       <li>间隔按档位递增：${srs.INTERVALS.map((d, i) => `第 ${i} 档 ${d} 天`).join("、")}。</li>
       <li>全中升一档；得分不到一半回到第 0 档；其余档位不变。Claude 对话里写的复习记录同样计入。</li>
       <li>顺序：高频（出现 ≥ 2 次）→ ❌ → 🟡 → ✅，同组里到期早的在前。</li>
-      <li>状态：全中升 ✅；❌ 题中一半及以上升 🟡；复习只升不降。</li>
+      <li>状态按这一次的结果定，可升可降：全中 ✅；中一半及以上 🟡；不到一半 ❌。</li>
       <li>想专门练某个知识点：在「全部题目」里筛选后，点列表上方的「卡片」按钮。</li>
     </ul></div>
   </div>`;

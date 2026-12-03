@@ -67,11 +67,11 @@ export function buildDeck(questions, today = todayStr()) {
 // 任意一组题（例如当前列表）按同样的优先级排序
 export const sortForCards = (qs) => [...qs].filter(isCardable).sort((a, b) => byPriority(a, b));
 
-// 复习后的状态：全中升 ✅；❌ 中一半及以上升 🟡；其余不变（只升不降）
+// 复习后的状态 = 这一次的结果（可升可降）：全中 ✅；中一半及以上 🟡；不到一半 ❌
 export function nextStatus(status, score, total) {
   if (score >= total) return "✅";
-  if (status === "❌" && score / total >= 0.5) return "🟡";
-  return status;
+  if (score / total >= 0.5) return "🟡";
+  return "❌";
 }
 
 const short = (s, n = 30) => (s.length > n ? s.slice(0, n) + "…" : s);
