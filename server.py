@@ -231,7 +231,7 @@ class Grader:
         self.path = path
 
     def settings(self) -> dict:
-        cfg = {"deepseekApiKey": "", "deepseekModel": "deepseek-chat", "deepseekBaseUrl": "https://api.deepseek.com"}
+        cfg = {"deepseekApiKey": "", "deepseekModel": "deepseek-flash", "deepseekBaseUrl": "https://api.deepseek.com"}
         if self.path.exists():
             try:
                 cfg.update(json.loads(self.path.read_text(encoding="utf-8-sig")))

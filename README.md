@@ -65,7 +65,7 @@ python server.py --open
 
 ### DeepSeek 配置
 
-把 API key 填进项目根目录的 `secrets.json`（已在 `.gitignore`，不会上传；格式见 `secrets.example.json`），改完不用重启。`secrets.json` 里没填时会用环境变量 `DEEPSEEK_API_KEY`。模型默认 `deepseek-chat`，可在同一文件里改 `deepseekModel` / `deepseekBaseUrl`。
+把 API key 填进项目根目录的 `secrets.json`（已在 `.gitignore`，不会上传；格式见 `secrets.example.json`），改完不用重启。`secrets.json` 里没填时会用环境变量 `DEEPSEEK_API_KEY`。模型默认 `deepseek-flash`，可在同一文件里改 `deepseekModel` / `deepseekBaseUrl`。
 
 麦克风被拒绝时：打开 `edge://settings/content/microphone`，把 `127.0.0.1` 加到允许列表。
 
