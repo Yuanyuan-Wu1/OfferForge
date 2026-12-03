@@ -425,6 +425,31 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .cp-row.wrong .cp-wrong { border-color: var(--st-crit); color: var(--st-crit); }
 .cp-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
 .cp-preview { flex: 1; min-width: 220px; color: var(--text-2); font-size: calc(13px * var(--fs)); }
+.answer-box { width: 100%; max-width: 760px; display: flex; flex-direction: column; gap: 6px; text-align: left; margin-top: 6px; }
+.answer-box textarea { width: 100%; box-sizing: border-box; resize: vertical; min-height: 110px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font: inherit; font-size: calc(14px * var(--fs)); line-height: 1.6; }
+.answer-box textarea:focus { outline: none; border-color: var(--accent); }
+.answer-box .interim { min-height: 1.2em; color: var(--text-3); font-size: calc(13px * var(--fs)); font-style: italic; }
+.ab-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ab-actions .grow { flex: 1; }
+.btn.mic i { width: 10px; height: 10px; border-radius: 50%; background: var(--text-3); }
+.btn.mic.rec { border-color: var(--st-crit); color: var(--st-crit); }
+.btn.mic.rec i { background: var(--st-crit); animation: rec-pulse 1s ease-in-out infinite; }
+@keyframes rec-pulse { 50% { opacity: 0.25; } }
+.cp-ai { margin-top: 4px; font-size: calc(12px * var(--fs)); color: var(--text-3); line-height: 1.5; }
+.cp-ai b { font-weight: 600; }
+.cp-ai.hit b { color: var(--st-good); }
+.cp-ai.miss b { color: var(--st-warn); }
+.cp-ai.wrong b { color: var(--st-crit); }
+.cp-ai .ev { display: block; color: var(--text-2); }
+.ai-report { display: flex; flex-direction: column; gap: 8px; font-size: calc(13px * var(--fs)); }
+.ai-report b { margin-right: 8px; color: var(--text-2); }
+.ai-fixes { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; }
+.ai-fixes .fix { padding: 2px 8px; border-radius: 6px; background: var(--surface-3); }
+.ai-fixes .fix s { color: var(--text-3); }
+.ai-fixes .fix small { margin-left: 6px; color: var(--text-3); }
+.ai-report summary { cursor: pointer; color: var(--text-2); font-weight: 600; }
+.my-answer { margin-top: 6px; white-space: pre-wrap; color: var(--text-2); line-height: 1.6; }
+.ai-meta { color: var(--text-3); font-size: 12px; }
 .card-answer summary { cursor: pointer; color: var(--text-2); font-weight: 600; font-size: calc(13px * var(--fs)); }
 .card-answer[open] summary { margin-bottom: 8px; }
 .card-start { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 16px 0 6px; }

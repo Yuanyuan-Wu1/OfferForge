@@ -4,3 +4,6 @@ __pycache__/
 
 # 快捷方式含本机绝对路径（pythonw、项目目录），换机器需重新生成
 *.lnk
+
+# 本地密钥（DeepSeek API key），不要提交
+secrets.json

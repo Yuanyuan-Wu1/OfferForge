@@ -882,9 +882,12 @@ const cardQuestion = () => (state.card && state.card.phase !== "done" ? state.li
 function goToCard(idx) {
   const c = state.card;
   if (!c) return;
+  stopMic();
   c.idx = idx;
   c.phase = idx >= c.queue.length ? "done" : "front";
   c.marks = [];
+  c.answer = "";
+  c.grade = null;
   saveCard();
   renderList();
   renderDetail();
@@ -908,10 +911,138 @@ function nextCard() {
 function revealCard() {
   const q = cardQuestion();
   if (!q || state.card.phase !== "front") return;
+  stopMic();
   state.card.phase = "back";
   state.card.marks = q.points.map(() => "miss");
   saveCard();
   renderDetail();
+}
+
+// ---- 作答：输入框 + 浏览器语音识别 + DeepSeek 判分 ----
+const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+const mic = { rec: null, on: false };
+
+function setAnswer(text) {
+  state.card.answer = text;
+  saveCard();
+}
+
+function appendAnswer(piece) {
+  const ta = $("#cardAnswer");
+  const cur = ta ? ta.value : state.card.answer || "";
+  const next = cur + (cur && !/[\s，。,.]$/.test(cur) ? "，" : "") + piece.trim();
+  if (ta) ta.value = next;
+  setAnswer(next);
+}
+
+function micUI() {
+  const b = $("#micBtn");
+  if (b) {
+    b.classList.toggle("rec", mic.on);
+    b.lastElementChild.textContent = mic.on ? "停止录音（M）" : "语音输入（M）";
+  }
+  const it = $("#cardInterim");
+  if (it && !mic.on) it.textContent = "";
+}
+
+function startMic() {
+  if (!SpeechRec) return toast("这个浏览器不支持语音识别，请用 Edge 打开");
+  if (mic.on) return;
+  const rec = new SpeechRec();
+  rec.lang = "zh-CN";
+  rec.continuous = true;
+  rec.interimResults = true;
+  rec.onresult = (e) => {
+    let interim = "";
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const r = e.results[i];
+      if (r.isFinal) appendAnswer(r[0].transcript);
+      else interim += r[0].transcript;
+    }
+    const it = $("#cardInterim");
+    if (it) it.textContent = interim;
+  };
+  rec.onerror = (e) => {
+    if (e.error === "no-speech" || e.error === "aborted") return;
+    const msg = { "not-allowed": "麦克风权限被拒绝：打开 edge://settings/content/microphone，把 127.0.0.1 加到允许列表", "audio-capture": "没有检测到麦克风", network: "语音识别服务连不上（需要联网）" }[e.error];
+    toast(msg || `语音识别出错：${e.error}`);
+    mic.on = false;
+    micUI();
+  };
+  // 停顿太久浏览器会自动结束识别；还在录音状态就自动续上
+  rec.onend = () => {
+    if (mic.on && mic.rec === rec) {
+      try {
+        rec.start();
+        return;
+      } catch {
+        mic.on = false;
+      }
+    }
+    micUI();
+  };
+  mic.rec = rec;
+  mic.on = true;
+  try {
+    rec.start();
+  } catch (err) {
+    mic.on = false;
+    toast(`无法开始录音：${err.message}`);
+  }
+  micUI();
+}
+
+function stopMic() {
+  if (!mic.on) return;
+  mic.on = false;
+  try {
+    mic.rec?.stop();
+  } catch {
+    /* 已经停了 */
+  }
+  micUI();
+}
+
+const toggleMic = () => (mic.on ? stopMic() : startMic());
+
+async function loadGradeStatus() {
+  try {
+    state.gradeStatus = await (await fetch("/api/grade/status", { cache: "no-store" })).json();
+  } catch {
+    state.gradeStatus = { configured: false };
+  }
+}
+
+async function gradeCard() {
+  const c = state.card;
+  const q = cardQuestion();
+  if (!q || c.phase !== "front" || state.cardGrading) return;
+  const ta = $("#cardAnswer");
+  if (ta) setAnswer(ta.value);
+  const answer = (c.answer || "").trim();
+  if (!answer) return toast("先说或打出你的回答，再让 AI 判分；不想作答就直接翻面（Space）");
+  stopMic();
+  state.cardGrading = true;
+  renderDetail();
+  try {
+    const res = await fetch("/api/grade", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-OfferLib": "1" },
+      body: JSON.stringify({ id: q.id, title: q.title, points: q.points, answer }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    if (state.card !== c || cardQuestion() !== q) return; // 判分期间换了题
+    c.grade = data;
+    c.phase = "back";
+    c.marks = data.points.map((p) => p.verdict);
+    saveCard();
+  } catch (e) {
+    toast(`AI 判分失败：${e.message}`);
+  } finally {
+    state.cardGrading = false;
+    renderDetail();
+  }
 }
 
 function toggleMark(i, kind) {
@@ -944,7 +1075,7 @@ async function submitCard({ allHit = false } = {}) {
   state.cardBusy = true;
   try {
     await postJSON("/api/review", { id: q.id, line, points: q.points.length, expectStatus: q.status, status: to });
-    c.results.push({ id: q.id, score, total: q.points.length, from: q.status, to, line, marks: [...c.marks] });
+    c.results.push({ id: q.id, score, total: q.points.length, from: q.status, to, line, marks: [...c.marks], answer: c.answer || "", grade: c.grade || null });
     saveCard();
     await load({ silent: true, quiet: true });
     nextCard();
@@ -977,6 +1108,8 @@ async function undoCard() {
     c.idx = c.queue.indexOf(last.id);
     c.phase = "back";
     c.marks = last.marks;
+    c.answer = last.answer || "";
+    c.grade = last.grade || null;
     saveCard();
     renderList();
     renderDetail();
@@ -1063,13 +1196,27 @@ function cardView() {
       </div></div>`;
 
   if (c.phase === "front") {
+    const gs = state.gradeStatus || {};
+    const busy = state.cardGrading;
+    const gradeBtn = gs.configured
+      ? `<button class="btn primary" data-card-act="grade" ${busy ? "disabled" : ""}>${busy ? "判分中…" : "AI 判分并翻面（Ctrl+Enter）"}</button>`
+      : `<button class="btn" disabled title="在 ${esc(gs.secretsFile || "secrets.json")} 里填 DeepSeek API key 后可用">AI 判分（未配置 key）</button>`;
     return `<div class="detail card-mode">${head}
       <div class="card flash-card front">
         <div class="pt-dots">${q.points.map(() => "<i></i>").join("")}</div>
         <div class="front-n">这道题有 <b>${q.points.length}</b> 个得分点</div>
-        <div class="front-tip">先在脑子里（或小声）把这 ${q.points.length} 点说出来，再翻面核对</div>
-        <button class="btn primary big" data-card-act="reveal">显示得分点（Space）</button>
-        <div class="card-keys"><code>Space</code> 翻面 · <code>S</code> 跳过</div>
+        <div class="front-tip">可以只在脑子里答完直接翻面；也可以说出来或打出来，让 AI 先帮你勾</div>
+        <div class="answer-box">
+          <textarea id="cardAnswer" rows="5" placeholder="你的回答（可选）：按 M 开始语音输入，或直接打字…" ${busy ? "disabled" : ""}>${esc(c.answer || "")}</textarea>
+          <div class="interim" id="cardInterim"></div>
+          <div class="ab-actions">
+            ${SpeechRec ? `<button class="btn mic ${mic.on ? "rec" : ""}" id="micBtn" data-card-act="mic"><i></i><span>${mic.on ? "停止录音（M）" : "语音输入（M）"}</span></button>` : ""}
+            <span class="grow"></span>
+            <button class="btn" data-card-act="reveal">直接翻面（Space）</button>
+            ${gradeBtn}
+          </div>
+        </div>
+        <div class="card-keys"><code>M</code> 语音 · <code>Ctrl</code>+<code>Enter</code> AI 判分 · <code>Space</code> 直接翻面 · <code>S</code> 跳过 · <code>Esc</code> 离开输入框</div>
       </div></div>`;
   }
 
@@ -1083,16 +1230,21 @@ function cardView() {
       const m = c.marks[i];
       const st = stats[i];
       const hist = st.tries ? `<span class="cp-hist" title="历史：答出 ${st.hit}，漏 ${st.miss}，错 ${st.wrong}">历史 ${st.hit}/${st.tries}</span>` : "";
+      const g = c.grade?.points[i];
+      const VERDICT = { hit: "答出", miss: "漏", wrong: "答错" };
+      const ai = g
+        ? `<div class="cp-ai ${g.verdict}"><b>AI：${VERDICT[g.verdict]}</b>${g.reason ? ` · ${esc(g.reason)}` : ""}${g.evidence ? `<span class="ev">“${esc(g.evidence)}”</span>` : ""}</div>`
+        : "";
       return `<div class="cp-row ${m}" data-mark="${i}" role="checkbox" aria-checked="${m === "hit"}">
         <span class="cp-box">${m === "hit" ? "✓" : m === "wrong" ? "✗" : i + 1}</span>
-        <span class="cp-text">${inline(p)}</span>${hist}
+        <span class="cp-text">${inline(p)}${ai}</span>${hist}
         <button class="cp-wrong" data-mark-wrong="${i}" title="说了但说错了（Shift + ${i + 1}）">答错</button></div>`;
     })
     .join("");
   const arrow = to !== q.status ? `${q.status} → <b>${to}</b>` : `${q.status} 不变`;
   return `<div class="detail card-mode">${head}
     <div class="card flash-card back">
-      <h3>勾选你答出来的得分点 <span class="muted">点一行 = 答出；说了但说错点「答错」；没勾的记为漏</span></h3>
+      <h3>${c.grade ? "AI 已预先勾选，核对后提交" : "勾选你答出来的得分点"} <span class="muted">点一行 = 答出；说了但说错点「答错」；没勾的记为漏</span></h3>
       <div class="cp-list">${rows}</div>
       <div class="cp-foot">
         <div class="cp-preview">得分 <b>${score}/${n}</b> · 状态 ${arrow} · 下次 ${esc(sim.due.slice(5))}（${sim.interval} 天后）</div>
@@ -1102,7 +1254,24 @@ function cardView() {
       </div>
       <div class="card-keys"><code>1</code>–<code>${Math.min(n, 9)}</code> 勾选 · <code>Shift</code>+数字 答错 · <code>Enter</code> 提交 · <code>A</code> 全中 · <code>U</code> 撤销上一题</div>
     </div>
+    ${c.grade || c.answer ? answerReport(c) : ""}
     ${q.answer ? `<details class="card answer-card card-answer"><summary>完整答案</summary><div class="md">${render(q.answer)}</div></details>` : ""}
+  </div>`;
+}
+
+// 背面：你的回答 + AI 总评 + 识别纠正
+function answerReport(c) {
+  const g = c.grade;
+  const fixes = g?.corrections?.length
+    ? `<div class="ai-fixes"><b>识别纠正</b>${g.corrections
+        .map((f) => `<span class="fix"><s>${esc(f.from)}</s> → ${esc(f.to)}${f.why ? `<small>${esc(f.why)}</small>` : ""}</span>`)
+        .join("")}</div>`
+    : "";
+  return `<div class="card ai-report">
+    ${g?.summary ? `<div class="ai-summary"><b>AI 总评</b>${esc(g.summary)}</div>` : ""}
+    ${fixes}
+    ${c.answer ? `<details ${g ? "" : "open"}><summary>你的回答</summary><div class="my-answer">${esc(c.answer)}</div></details>` : ""}
+    ${g ? `<div class="ai-meta">${esc(g.model || "")}${g.tokens ? ` · ${g.tokens} tokens` : ""} · AI 判断只是预勾选，以你提交的为准</div>` : ""}
   </div>`;
 }
 
@@ -1210,6 +1379,7 @@ function setFontScale(v) {
 const fontScale = () => store.get("fontScale", 1);
 
 function setView(v) {
+  if (v !== "cards") stopMic();
   state.view = v;
   store.set("view", v);
   renderProjNav();
@@ -1366,11 +1536,16 @@ function bind() {
           return startCards([...d.due, ...d.freshPicked], "今天到期 + 新题");
         }
         if (a === "reveal") return revealCard();
+        if (a === "grade") return gradeCard();
+        if (a === "mic") return toggleMic();
         if (a === "submit") return submitCard();
         if (a === "allhit") return submitCard({ allHit: true });
         if (a === "skip") return skipCard();
         if (a === "undo") return undoCard();
-        if (a === "end") return endCards();
+        if (a === "end") {
+          stopMic();
+          return endCards();
+        }
       }
       const w = t.closest("[data-mark-wrong]");
       if (w) return toggleMark(+w.dataset.markWrong, "wrong");
@@ -1424,6 +1599,10 @@ function bind() {
       setView("all");
       renderTree();
     }
+  });
+
+  $("#detail").addEventListener("input", (e) => {
+    if (e.target.id === "cardAnswer" && state.card) setAnswer(e.target.value);
   });
 
   $("#detail").addEventListener("change", (e) => {
@@ -1489,6 +1668,10 @@ function bind() {
   window.addEventListener("hashchange", () => applyHash());
 
   document.addEventListener("keydown", (e) => {
+    if (e.target.id === "cardAnswer" && e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      return gradeCard();
+    }
     if (e.target.matches?.("input, select, textarea")) {
       if (e.key === "Escape") e.target.blur();
       return;
@@ -1536,7 +1719,10 @@ function cardKey(e) {
   const c = state.card;
   const digit = /^(Digit|Numpad)([1-9])$/.exec(e.code);
   if (c.phase === "front") {
-    if (e.key === " " || e.key === "Enter") revealCard();
+    if (state.cardGrading) return false;
+    if (e.key === " ") revealCard();
+    else if (e.key === "Enter") ($("#cardAnswer")?.value.trim() && state.gradeStatus?.configured ? gradeCard() : revealCard());
+    else if (e.key === "m" || e.key === "M") toggleMic();
     else if (e.key === "s" || e.key === "S") skipCard();
     else if (e.key === "u" || e.key === "U") undoCard();
     else return false;
@@ -1615,7 +1801,7 @@ document.documentElement.dataset.theme = THEMES.includes(store.get("theme")) ? s
 bind();
 const initialHash = location.hash; // load() 渲染时可能清掉项目 hash，先记下来
 if (/^#(proj|doc)\//.test(initialHash)) state.view = "project";
-Promise.all([loadProjectList(), load({ silent: true })]).then(() => {
+Promise.all([loadProjectList(), load({ silent: true }), loadGradeStatus()]).then(() => {
   if (/^#(proj|doc)\//.test(initialHash)) {
     if (location.hash !== initialHash) history.replaceState(null, "", initialHash);
     return applyHash();
