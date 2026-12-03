@@ -21,7 +21,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 LOG_DIR = ROOT / "logs"
-WINDOW_SIZE = "1440,900"
 
 
 def port() -> int:
@@ -188,6 +187,11 @@ def tag_window(hwnd: int) -> bool:
     return ok
 
 
+def maximize_window(hwnd: int) -> None:
+    ctypes, _ = _win32()
+    ctypes.windll.user32.ShowWindow(hwnd, 3)  # SW_MAXIMIZE
+
+
 def focus_window(hwnd: int) -> None:
     ctypes, _ = _win32()
     user32 = ctypes.windll.user32
@@ -209,7 +213,7 @@ def open_window() -> None:
     if not edge:
         webbrowser.open(url)
         return
-    subprocess.Popen([edge, f"--app={url}", f"--window-size={WINDOW_SIZE}"], close_fds=True)
+    subprocess.Popen([edge, f"--app={url}", "--start-maximized"], close_fds=True)
     if sys.platform == "win32":
         for _ in range(100):  # 最多等 10 秒，窗口出来就打标
             time.sleep(0.1)
@@ -217,6 +221,7 @@ def open_window() -> None:
             if wins:
                 for h in wins:
                     tag_window(h)
+                    maximize_window(h)  # Edge 有时会沿用上次记住的窗口大小，这里再强制最大化一次
                 return
 
 
