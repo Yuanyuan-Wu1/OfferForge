@@ -84,7 +84,7 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
   background: var(--surface);
 }
 .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 16px; white-space: nowrap; }
-.logo { width: 26px; height: 26px; border-radius: 7px; background: var(--accent); color: #fff; display: grid; place-items: center; font-size: 14px; }
+.logo { width: 26px; height: 26px; border-radius: 7px; display: block; }
 .chips { display: flex; gap: 6px; flex-wrap: nowrap; overflow: hidden; }
 .chip {
   display: inline-flex; align-items: center; gap: 4px; padding: 2px 9px; border-radius: 999px;
