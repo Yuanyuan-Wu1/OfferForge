@@ -1163,7 +1163,7 @@ function applyHash() {
   }
 }
 
-const THEMES = ["dark", "navy", "light"];
+const THEMES = ["dark", "navy", "light", "border", "border-dark"];
 function applyTheme(t) {
   if (!THEMES.includes(t)) t = "dark";
   document.documentElement.dataset.theme = t;
