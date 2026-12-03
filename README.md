@@ -10,10 +10,17 @@
 
 日常用 **`OfferLib.lnk`** 快捷方式（开始菜单里也有一个「OfferLib」）：
 
-- 服务没在跑就用 `pythonw` 后台启动（不弹黑窗口），然后用 Edge 应用窗口打开；已经在跑就直接打开窗口，不会重复启动。
-- **固定到任务栏**：右键 `OfferLib.lnk` →「显示更多选项」→「固定到任务栏」（或在开始菜单搜 OfferLib 后右键固定）。
+- 服务没在跑就用 `pythonw` 后台启动（不弹黑窗口），然后用 Edge 应用窗口打开；窗口已经开着就直接切到前台，不会重复开。
+- **固定到任务栏**：开始菜单搜 OfferLib → 右键「固定到任务栏」。固定的图标和打开的窗口会合并成**同一个按钮**（启动器给 Edge 窗口打上了与快捷方式相同的 AppUserModelID `OfferLib.App`）。
 - 停止后台服务：双击 `停止 OfferLib.lnk`。服务日志在 `logs/server.log`。
-- 启动器是 `launcher.pyw`，图标在 `assets/`。
+- 快捷方式不进仓库（含本机路径），换电脑或丢了就重新生成：
+
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File tools\make_shortcuts.ps1
+  ```
+
+  重新生成后，任务栏上旧的固定项要先「取消固定」再重新固定。
+- 启动器是 `launcher.pyw`；图标由 `assets/make_icon.py` 生成。
 
 调试时也可以在命令行前台运行（能直接看到报错）：
 

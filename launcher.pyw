@@ -100,13 +100,124 @@ def find_edge() -> str | None:
     return shutil.which("msedge")
 
 
+# ---------- 任务栏合并 ----------
+# Edge 的 --app 窗口没有自己的 AppUserModelID，任务栏会把它和固定的快捷方式分成两个按钮。
+# 给窗口打上与快捷方式相同的 ID（见 tools/make_shortcuts.ps1），两者就合成一个按钮。
+APP_ID = "OfferLib.App"
+WINDOW_TITLE = "OfferLib"
+ICON_PATH = ROOT / "assets" / "offerlib-cards.ico"
+
+
+def _win32():
+    import ctypes
+    from ctypes import wintypes
+
+    return ctypes, wintypes
+
+
+def find_app_windows() -> list[int]:
+    """标题含 OfferLib 的 Edge/Chromium 顶层窗口。"""
+    ctypes, wintypes = _win32()
+    user32 = ctypes.windll.user32
+    found: list[int] = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def cb(hwnd, _):
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        cls = ctypes.create_unicode_buffer(64)
+        user32.GetClassNameW(hwnd, cls, 64)
+        title = ctypes.create_unicode_buffer(256)
+        user32.GetWindowTextW(hwnd, title, 256)
+        if cls.value.startswith("Chrome_WidgetWin") and title.value.startswith(WINDOW_TITLE):
+            found.append(hwnd)
+        return True
+
+    user32.EnumWindows(cb, 0)
+    return found
+
+
+def tag_window(hwnd: int) -> bool:
+    """给窗口设置 AppUserModelID 和重新启动信息（IPropertyStore）。"""
+    ctypes, wintypes = _win32()
+
+    class GUID(ctypes.Structure):
+        _fields_ = [("d1", ctypes.c_uint32), ("d2", ctypes.c_uint16), ("d3", ctypes.c_uint16), ("d4", ctypes.c_ubyte * 8)]
+
+        def __init__(self, s: str):
+            import uuid
+
+            u = uuid.UUID(s)
+            super().__init__(u.time_low, u.time_mid, u.time_hi_version, (ctypes.c_ubyte * 8)(*u.bytes[8:]))
+
+    class PROPERTYKEY(ctypes.Structure):
+        _fields_ = [("fmtid", GUID), ("pid", ctypes.c_uint32)]
+
+    class PROPVARIANT(ctypes.Structure):
+        _fields_ = [("vt", ctypes.c_ushort), ("r1", ctypes.c_ushort), ("r2", ctypes.c_ushort), ("r3", ctypes.c_ushort),
+                    ("p", ctypes.c_void_p), ("pad", ctypes.c_void_p)]
+
+    iid = GUID("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99")  # IID_IPropertyStore
+    store = ctypes.c_void_p()
+    if ctypes.windll.shell32.SHGetPropertyStoreForWindow(wintypes.HWND(hwnd), ctypes.byref(iid), ctypes.byref(store)) != 0:
+        return False
+    vtbl = ctypes.cast(ctypes.cast(store, ctypes.POINTER(ctypes.c_void_p))[0], ctypes.POINTER(ctypes.c_void_p))
+    HRESULT = ctypes.c_long
+    set_value = ctypes.WINFUNCTYPE(HRESULT, ctypes.c_void_p, ctypes.POINTER(PROPERTYKEY), ctypes.POINTER(PROPVARIANT))(vtbl[6])
+    commit = ctypes.WINFUNCTYPE(HRESULT, ctypes.c_void_p)(vtbl[7])
+    release = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(vtbl[2])
+
+    fmt = "9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"  # System.AppUserModel.*
+    pyw = Path(sys.executable).with_name("pythonw.exe")
+    props = [  # 先写重新启动信息，最后写 ID
+        (2, f'"{pyw if pyw.exists() else sys.executable}" "{ROOT / "launcher.pyw"}"'),  # RelaunchCommand
+        (3, f"{ICON_PATH},0"),  # RelaunchIconResource
+        (4, "OfferLib"),  # RelaunchDisplayNameResource
+        (5, APP_ID),  # ID
+    ]
+    ok = True
+    keep = []
+    for pid, value in props:
+        buf = ctypes.create_unicode_buffer(value)
+        keep.append(buf)
+        key = PROPERTYKEY(GUID(fmt), pid)
+        var = PROPVARIANT(31, 0, 0, 0, ctypes.cast(buf, ctypes.c_void_p), None)  # VT_LPWSTR
+        ok &= set_value(store, ctypes.byref(key), ctypes.byref(var)) == 0
+    commit(store)
+    release(store)
+    return ok
+
+
+def focus_window(hwnd: int) -> None:
+    ctypes, _ = _win32()
+    user32 = ctypes.windll.user32
+    if user32.IsIconic(hwnd):
+        user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+    user32.SetForegroundWindow(hwnd)
+
+
 def open_window() -> None:
     url = BASE + "/"
+    if sys.platform == "win32":
+        existing = find_app_windows()
+        if existing:  # 已经开着：只切到前台，保持任务栏只有一个按钮
+            for h in existing:
+                tag_window(h)
+            focus_window(existing[0])
+            return
     edge = find_edge()
-    if edge:
-        subprocess.Popen([edge, f"--app={url}", f"--window-size={WINDOW_SIZE}"], close_fds=True)
-    else:
+    if not edge:
         webbrowser.open(url)
+        return
+    subprocess.Popen([edge, f"--app={url}", f"--window-size={WINDOW_SIZE}"], close_fds=True)
+    if sys.platform == "win32":
+        for _ in range(100):  # 最多等 10 秒，窗口出来就打标
+            time.sleep(0.1)
+            wins = find_app_windows()
+            if wins:
+                for h in wins:
+                    tag_window(h)
+                return
 
 
 def launch() -> None:
