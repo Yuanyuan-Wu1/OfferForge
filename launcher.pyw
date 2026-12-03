@@ -188,8 +188,37 @@ def tag_window(hwnd: int) -> bool:
 
 
 def maximize_window(hwnd: int) -> None:
-    ctypes, _ = _win32()
-    ctypes.windll.user32.ShowWindow(hwnd, 3)  # SW_MAXIMIZE
+    """最大化，并把「还原尺寸」设成整个工作区。
+
+    Edge 按应用记住窗口位置：下次打开时先按还原尺寸画出窗口、再最大化。
+    还原尺寸若是半屏，启动时就会先闪一下半屏；设成满屏后，Edge 关闭时记下的就是满屏。
+    """
+    ctypes, wintypes = _win32()
+    user32 = ctypes.windll.user32
+    try:  # 与 Edge 一样按物理像素算坐标（Per-Monitor V2）
+        user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
+    except (AttributeError, OSError):
+        pass
+
+    class MONITORINFO(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT), ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+
+    class WINDOWPLACEMENT(ctypes.Structure):
+        _fields_ = [("length", wintypes.UINT), ("flags", wintypes.UINT), ("showCmd", wintypes.UINT),
+                    ("ptMinPosition", wintypes.POINT), ("ptMaxPosition", wintypes.POINT), ("rcNormalPosition", wintypes.RECT)]
+
+    user32.MonitorFromWindow.restype = ctypes.c_void_p
+    mon = user32.MonitorFromWindow(wintypes.HWND(hwnd), 2)  # MONITOR_DEFAULTTONEAREST
+    mi = MONITORINFO(cbSize=ctypes.sizeof(MONITORINFO))
+    wp = WINDOWPLACEMENT(length=ctypes.sizeof(WINDOWPLACEMENT))
+    if user32.GetMonitorInfoW(ctypes.c_void_p(mon), ctypes.byref(mi)) and user32.GetWindowPlacement(wintypes.HWND(hwnd), ctypes.byref(wp)):
+        work = mi.rcWork
+        # rcNormalPosition 用的是工作区坐标（相对任务栏之外的区域）
+        wp.rcNormalPosition = wintypes.RECT(0, 0, work.right - work.left, work.bottom - work.top)
+        wp.showCmd = 3  # SW_MAXIMIZE
+        if user32.SetWindowPlacement(wintypes.HWND(hwnd), ctypes.byref(wp)):
+            return
+    user32.ShowWindow(hwnd, 3)  # 兜底：直接最大化
 
 
 def focus_window(hwnd: int) -> None:
@@ -213,16 +242,89 @@ def open_window() -> None:
     if not edge:
         webbrowser.open(url)
         return
-    subprocess.Popen([edge, f"--app={url}", "--start-maximized"], close_fds=True)
-    if sys.platform == "win32":
-        for _ in range(100):  # 最多等 10 秒，窗口出来就打标
-            time.sleep(0.1)
-            wins = find_app_windows()
-            if wins:
-                for h in wins:
-                    tag_window(h)
-                    maximize_window(h)  # Edge 有时会沿用上次记住的窗口大小，这里再强制最大化一次
+    if sys.platform != "win32":
+        subprocess.Popen([edge, f"--app={url}"], close_fds=True)
+        return
+    # 先挂好「窗口显示」事件钩子再启动 Edge：窗口一显示就立刻最大化 + 打标，
+    # 抢在 Edge 用默认尺寸（约半屏）画出第一帧之前，避免启动时闪一下半屏。
+    with WindowShowHook() as hook:
+        subprocess.Popen([edge, f"--app={url}"], close_fds=True)
+        hwnd = hook.wait(timeout=10)
+    for h in find_app_windows() or ([hwnd] if hwnd else []):  # 兜底：钩子漏掉时补一次
+        tag_window(h)
+        if not ctypes_is_zoomed(h):
+            maximize_window(h)
+
+
+def ctypes_is_zoomed(hwnd: int) -> bool:
+    ctypes, _ = _win32()
+    return bool(ctypes.windll.user32.IsZoomed(hwnd))
+
+
+class WindowShowHook:
+    """SetWinEventHook 监听 EVENT_OBJECT_SHOW / NAMECHANGE，捕获新出现的 OfferLib 窗口。"""
+
+    EVENT_OBJECT_SHOW, EVENT_OBJECT_NAMECHANGE = 0x8002, 0x800C
+
+    def __init__(self) -> None:
+        self.ctypes, self.wintypes = _win32()
+        self.user32 = self.ctypes.windll.user32
+        self.before = set(find_app_windows())
+        self.found: int | None = None
+        self.hooks: list = []
+
+    def _is_target(self, hwnd: int) -> bool:
+        u, c = self.user32, self.ctypes
+        if not hwnd or hwnd in self.before or u.GetAncestor(hwnd, 2) != hwnd or not u.IsWindowVisible(hwnd):  # GA_ROOT
+            return False
+        cls = c.create_unicode_buffer(64)
+        u.GetClassNameW(hwnd, cls, 64)
+        if not cls.value.startswith("Chrome_WidgetWin"):
+            return False
+        title = c.create_unicode_buffer(256)
+        u.GetWindowTextW(hwnd, title, 256)
+        # 页面标题加载前，Edge 会先用地址当标题
+        return title.value.startswith(WINDOW_TITLE) or f"127.0.0.1:{port()}" in title.value
+
+    def __enter__(self):
+        c, w = self.ctypes, self.wintypes
+        proto = c.WINFUNCTYPE(None, w.HANDLE, w.DWORD, w.HWND, w.LONG, w.LONG, w.DWORD, w.DWORD)
+
+        def on_event(_hook, _event, hwnd, id_object, id_child, _thread, _time):
+            if self.found or id_object != 0 or id_child != 0:  # 只看窗口本身（OBJID_WINDOW）
                 return
+            try:
+                if self._is_target(hwnd):
+                    self.found = hwnd
+                    maximize_window(hwnd)
+                    tag_window(hwnd)
+            except Exception:
+                pass
+
+        self._proc = proto(on_event)  # 保持引用，防止被回收
+        self.user32.SetWinEventHook.restype = c.c_void_p
+        for ev in (self.EVENT_OBJECT_SHOW, self.EVENT_OBJECT_NAMECHANGE):
+            h = self.user32.SetWinEventHook(ev, ev, None, self._proc, 0, 0, 0)  # WINEVENT_OUTOFCONTEXT
+            if h:
+                self.hooks.append(h)
+        return self
+
+    def wait(self, timeout: float) -> int | None:
+        """泵消息直到捕获窗口或超时（out-of-context 钩子需要本线程有消息循环）。"""
+        c, w, u = self.ctypes, self.wintypes, self.user32
+        msg = w.MSG()
+        end = time.time() + timeout
+        while not self.found and time.time() < end:
+            u.MsgWaitForMultipleObjects(0, None, False, 50, 0x04FF)  # QS_ALLINPUT
+            while u.PeekMessageW(c.byref(msg), None, 0, 0, 1):  # PM_REMOVE
+                u.TranslateMessage(c.byref(msg))
+                u.DispatchMessageW(c.byref(msg))
+        return self.found
+
+    def __exit__(self, *exc):
+        for h in self.hooks:
+            self.user32.UnhookWinEvent(self.ctypes.c_void_p(h))
+        return False
 
 
 def launch() -> None:
