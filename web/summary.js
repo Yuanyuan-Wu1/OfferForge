@@ -37,6 +37,7 @@ export function rangeOf(mode, anchor) {
 
 const inRange = (d, r) => d && d >= r.start && d <= r.end;
 const STATUS_CHANGE_RE = /；\s*(✅|🟡|❌|⏳|⏸)\s*→\s*(✅|🟡|❌)/;
+const FIRST_FROM = new Set(["⏳", "⏸"]); // 从这两个状态批改出结果 = 第一次作答
 
 // 项目考核记录：[{ date, project, item, exam }]
 export function projectExams(projects) {
@@ -54,6 +55,7 @@ export function collect(lib, activity, exams, r) {
     for (const rv of q.reviews) {
       if (!inRange(rv.date, r)) continue;
       const m = (rv.note || "").match(STATUS_CHANGE_RE);
+      if (m && FIRST_FROM.has(m[1])) continue; // 导入后第一次做（⏳ → ✅🟡❌）算新学，不算复习
       reviews.push({ date: rv.date, q, r: rv, from: m ? m[1] : "", to: m ? m[2] : "" });
     }
   reviews.sort((a, b) => a.date.localeCompare(b.date) || a.q.line - b.q.line);
@@ -114,7 +116,11 @@ export function dailyCounts(lib, activity, exams) {
     if (!m.has(d)) m.set(d, { review: 0, learned: 0, exam: 0, total: 0 });
     return m.get(d);
   };
-  for (const q of lib.questions) for (const r of q.reviews) if (r.date) at(r.date).review++;
+  for (const q of lib.questions)
+    for (const r of q.reviews) {
+      const m = (r.note || "").match(STATUS_CHANGE_RE);
+      if (r.date && !(m && FIRST_FROM.has(m[1]))) at(r.date).review++;
+    }
   const seen = new Set();
   for (const e of activity?.events || [])
     if (e.type === "graded" && !seen.has(e.date + e.id)) {

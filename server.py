@@ -1131,8 +1131,12 @@ def main() -> None:
     mimetypes.add_type("image/webp", ".webp")
     # Windows 上 SO_REUSEADDR 允许多个进程绑定同一端口，关掉它，重复启动时直接报错
     ThreadingHTTPServer.allow_reuse_address = sys.platform != "win32"
+    # 用 --notes 指定别的笔记目录（测试副本）时，活动日志单独记，不污染真实的学习总结
+    activity_path = ROOT / "runtime" / "activity-test.json" if args.notes else ROOT / "activity.json"
+    activity_path.parent.mkdir(exist_ok=True)
+    activity = ActivityLog(library, activity_path)
     try:
-        server = ThreadingHTTPServer(("127.0.0.1", int(config["port"])), make_handler(library, projects, ReviewWriter(library), grader, Asr(grader.path), ActivityLog(library), Importer(library, config.get("claudeModel", "sonnet"), config.get("claudeAnalyzeModel", "opus"), config.get("browser", "edge"))))
+        server = ThreadingHTTPServer(("127.0.0.1", int(config["port"])), make_handler(library, projects, ReviewWriter(library), grader, Asr(grader.path), activity, Importer(library, config.get("claudeModel", "sonnet"), config.get("claudeAnalyzeModel", "opus"), config.get("browser", "edge"), config.get("claudeAnalyzeEffort", "medium"))))
     except OSError as e:
         print(f"[错误] 端口 {config['port']} 已被占用（OfferLib 可能已在运行）：{e}")
         sys.exit(1)

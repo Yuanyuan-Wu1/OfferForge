@@ -7,7 +7,8 @@
 
 export const INTERVALS = [1, 2, 4, 7, 15, 30, 60];
 export const CIRCLED = "①②③④⑤⑥⑦⑧⑨⑩";
-const STATUS_RANK = { "❌": 0, "🟡": 1, "✅": 2 };
+// ⏳ = 导入时已写好得分点和答案、还没做过的题：可以做卡片，第一次做完按结果变成 ✅ / 🟡 / ❌
+const STATUS_RANK = { "❌": 0, "⏳": 0.5, "🟡": 1, "✅": 2 };
 
 const pad = (n) => String(n).padStart(2, "0");
 export const fmtDate = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -23,7 +24,7 @@ export const addDays = (s, n) => {
 };
 export const daysBetween = (a, b) => Math.round((parseDate(b) - parseDate(a)) / 86400000);
 
-// 可以做卡片的题：已批改（✅ 🟡 ❌）且有得分点
+// 可以做卡片的题：有得分点，且已批改（✅ 🟡 ❌）或导入后还没做过（⏳）
 export const isCardable = (q) => q.points.length > 0 && q.status in STATUS_RANK;
 
 // 按复习记录推算档位和下次到期日；没有带分数的复习记录就是「新题」

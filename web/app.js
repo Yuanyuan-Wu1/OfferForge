@@ -600,8 +600,16 @@ function renderDetail() {
   }
   if (state.view === "import") {
     el.classList.remove("recite");
-    // 题库自动刷新也会走到这里：导入页已经渲染过就不重建，免得打断输入
-    if (!el.querySelector(".imp")) imp.render(el, { postJSON, toast, isActive: () => state.view === "import", reload: () => load({ silent: true }) });
+    // 题库自动刷新也会走到这里：导入页已经渲染过就只更新「待作答」列表，免得打断输入
+    if (el.querySelector(".imp")) return imp.updatePending();
+    imp.render(el, {
+      postJSON,
+      toast,
+      isActive: () => state.view === "import",
+      reload: () => load({ silent: true }),
+      questions: () => state.lib?.questions || [],
+      startCards: (ids, scope) => startCards(ids.map((id) => state.lib.byId.get(id)).filter(Boolean), scope),
+    });
     return;
   }
   if (state.view === "project") {

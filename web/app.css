@@ -642,3 +642,8 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .imp-okline { margin-top: 10px; font-size: 13px; color: var(--st-good); }
 .imp-undo { margin-top: 10px; font-size: 12px; color: var(--text-3); display: flex; align-items: center; gap: 8px; }
 .card.imp-err { color: var(--st-crit); }
+.imp-pending h3 { display: flex; align-items: center; gap: 8px; }
+.imp-pending h3 .btn { margin-left: auto; }
+.imp-pgroup { margin-top: 10px; font-size: 13px; }
+.imp-phead { display: flex; align-items: center; gap: 8px; color: var(--text-2); font-weight: 600; }
+.imp-pgroup ul { margin: 4px 0 0; padding-left: 18px; }

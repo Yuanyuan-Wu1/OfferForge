@@ -31,6 +31,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
+from import_writer import WriteError, apply_import
+
 ROOT = Path(__file__).resolve().parent
 AGENT_DIR = ROOT / "agent"  # 分析写入的工作目录：CLAUDE.md 在这里
 RUNTIME_DIR = ROOT / "runtime"  # 抓取的工作目录（没有 CLAUDE.md），以及图片、备份、任务记录
@@ -77,12 +79,16 @@ FETCH_PROMPT = """你是 OfferLib 的抓取助手，只负责把一篇面经帖�
 
 ANALYZE_PROMPT = """【导入】
 
-严格按 CLAUDE.md 的「导入面经」规则执行（§1 边界、§2 格式契约、§3 导入、§4.4～§4.6 得分点 / 项目 / 答案、§5 最终回复）。
-本次要求：新题直接写好得分点和答案，状态一律 ❌（手撕题 📝，不写答案）。
+严格按 CLAUDE.md 执行：§3 导入（§3.6 输出格式）、§2 格式契约、§4.4～§4.6 得分点 / 项目 / 答案（注意篇幅）、§5 最终回复。
+你**不改任何文件**，最后只输出 §3.6 的 JSON，由 OfferLib 写入。
 
-## 文件
-- 按知识点文档：{knowledge}（共 {k_lines} 行）
-- 按帖子文档：{posts}（共 {p_lines} 行）
+建议的步骤（尽量少轮次）：
+1. 同一轮里并行 Read 全部图片和两张项目卡。
+2. 对照下面的索引完成拆题、去重、定插入位置；只有拿不准是不是同一题时，才用 Grep + Read（offset/limit，30 行以内）看那一道已有题。
+3. 直接输出 JSON。
+
+## 文件（只读）
+- 按知识点文档：{knowledge}（共 {k_lines} 行，不要整篇读）
 - 项目卡：{cards}
 
 ## 帖子
@@ -95,17 +101,14 @@ ANALYZE_PROMPT = """【导入】
 <<<
 {desc}
 >>>
-- 图片（共 {n_images} 张，按帖子顺序，每张都要用 Read 打开）：
+- 图片（共 {n_images} 张，按帖子顺序）：
 {images}
 
 ## 按知识点文档索引
-行号 L 是改动前的位置。题目行格式：`L行号 题号 [状态 出现次数] 题干 ／ 原问法`。
+题目行格式：`L行号 题号 [状态 出现次数] 题干 ／ 原问法`；`####` 是链标题，`###` 是小节标题。
 {index}
 
-各模块当前最大题号（新题号 = 最大题号 + 1）：{maxids}
-
-## 按帖子文档索引
-{posts_index}
+各模块当前最大题号（新题号 = 最大题号 + 1，依次递增）：{maxids}
 """
 
 FIELD_ORDER = ["来源", "原问法", "状态", "项目", "复习", "得分点", "答案"]
@@ -286,10 +289,11 @@ def verify(knowledge: str, posts: str, added: list[str]) -> list[str]:
 class Importer:
     """同一时间只跑一个任务；任务状态存在内存里并落盘到 runtime/jobs/，前端轮询。"""
 
-    def __init__(self, library, model: str = "sonnet", analyze_model: str = "opus", browser: str = "edge") -> None:
+    def __init__(self, library, model: str = "sonnet", analyze_model: str = "opus", browser: str = "edge", effort: str = "medium") -> None:
         self.library = library  # server.Library：files["knowledge"] / files["posts"] / notes_dir
         self.model = model
         self.analyze_model = analyze_model
+        self.effort = effort if effort in ("low", "medium", "high", "xhigh", "max") else "medium"
         self.browser = browser if browser in BROWSERS else "edge"
         self.bname = BROWSERS[self.browser]["name"]
         self.jobs: dict[str, dict] = {}
@@ -454,42 +458,37 @@ class Importer:
         if not post["date"]:
             raise ImportError_("没取到帖子发布日期")
         files = self._files()
+        # 按字节读再解码：read_text 会把 CRLF 转成 LF，写回去就改了换行
+        knowledge = files["knowledge"].read_bytes().decode("utf-8")
+        posts = files["posts"].read_bytes().decode("utf-8")
         backup = BACKUP_DIR / jid
         backup.mkdir(parents=True, exist_ok=True)
-        before = {}
-        for key, path in files.items():
+        for path in files.values():
             shutil.copyfile(path, backup / path.name)
-            before[key] = sha(path)
+        before = {k: sha(p) for k, p in files.items()}
         self._step(jid, f"已备份两份 Markdown 到 runtime/backups/{jid}/")
 
-        knowledge = files["knowledge"].read_text(encoding="utf-8")
-        posts = files["posts"].read_text(encoding="utf-8")
         index, maxids = knowledge_index(knowledge)
         notes = self.library.notes_dir
         cards = "、".join(str(p) for p in sorted((notes / "项目卡").glob("*.md"))) or "（没有）"
         images = [i for i in post["images"] if not i.get("error")]
         prompt = ANALYZE_PROMPT.format(
-            knowledge=files["knowledge"], posts=files["posts"], cards=cards,
-            k_lines=len(knowledge.splitlines()), p_lines=len(posts.splitlines()),
+            knowledge=files["knowledge"], cards=cards, k_lines=len(knowledge.splitlines()),
             url=post["url"], pid=post["postId"], platform=post["platform"], date=post["date"], title=post["title"],
             desc=post["desc"].strip() or "（正文为空，题目在图片里）", n_images=len(images),
             images="\n".join(f"{k}. {i['path']}" for k, i in enumerate(images, 1)) or "（无）",
-            index=index, maxids="、".join(f"{m}-{n:02d}" for m, n in sorted(maxids.items())), posts_index=posts_index(posts),
+            index=index, maxids="、".join(f"{m}-{n:02d}" for m, n in sorted(maxids.items())),
         )
         (backup / "prompt.md").write_text(prompt, encoding="utf-8")
+        # 导入时 Claude 只读：识图、查项目卡、必要时看一两道已有题；写文件由 import_writer 完成
         args = [
-            "--model", self.analyze_model, "--max-turns", "150",
-            "--allowedTools", "Read,Edit,MultiEdit,Grep,Glob",
-            "--disallowedTools", "Bash,Write,NotebookEdit,WebFetch,WebSearch,Task,Agent",
+            "--model", self.analyze_model, "--effort", self.effort, "--max-turns", "30",
+            "--allowedTools", "Read,Grep,Glob",
+            "--disallowedTools", "Bash,Edit,MultiEdit,Write,NotebookEdit,WebFetch,WebSearch,Task,Agent",
             "--add-dir", str(notes), "--add-dir", str(IMPORTS_DIR / post["postId"]),
         ]
-        self._step(jid, f"调用 Claude（{self.analyze_model}）识图、拆题、去重合并、写答案（通常要几分钟）")
-        try:
-            text = self._claude(jid, args, prompt, AGENT_DIR, 2400)
-        finally:
-            changed = {k: sha(p) != before[k] for k, p in files.items()}
-            if any(changed.values()):
-                job["undo"] = {"files": {k: {"backup": str(backup / p.name), "after": sha(p)} for k, p in files.items()}}
+        self._step(jid, f"调用 Claude（{self.analyze_model}，{self.effort}）识图、拆题、去重合并、写答案")
+        text = self._claude(jid, args, prompt, AGENT_DIR, 1800)
         (backup / "result.txt").write_text(text, encoding="utf-8")
         result = extract_json(text)
         job["result"] = result
@@ -497,19 +496,29 @@ class Importer:
             raise ImportError_("Claude 判断这是重复帖，没有改动文件")
         if not result.get("ok", True):
             raise ImportError_(result.get("error") or "Claude 没有完成导入")
-        added = [a["id"] for a in result.get("added") or [] if isinstance(a, dict) and a.get("id")]
-        knowledge2 = files["knowledge"].read_text(encoding="utf-8")
-        posts2 = files["posts"].read_text(encoding="utf-8")
-        if post["postId"] not in knowledge2:
+
+        # 写入：Claude 运行期间文件被改过（比如卡片复习）就不写，免得覆盖
+        if any(sha(p) != before[k] for k, p in files.items()):
+            raise ImportError_("Claude 分析期间两份 Markdown 被改过（比如做了卡片复习），没有写入；请重新导入")
+        try:
+            k2, p2, report = apply_import(knowledge, posts, result, post["url"], post["platform"])
+        except WriteError as e:
+            raise ImportError_(f"写入失败，文件没有改动：{e}") from None
+        files["knowledge"].write_bytes(k2.encode("utf-8"))
+        files["posts"].write_bytes(p2.encode("utf-8"))
+        job["undo"] = {"files": {k: {"backup": str(backup / p.name), "after": sha(p)} for k, p in files.items()}}
+        result["added"], result["merged"] = report["added"], report["merged"]
+        result["summary"] = (result.get("post") or {}).get("summary", "")
+        result["skipped"] = (result.get("post") or {}).get("skipped", "")
+        result["post"] = {"id": post["postId"], **(result.get("source") or {})}
+        result["post"]["title"] = result["post"].get("name", "")
+        job["checks"] += report["problems"]
+        added = [a["id"] for a in report["added"]]
+        job["checks"] += [c for c in verify(k2, p2, added) if c not in job["checks"]]
+        if post["postId"] not in k2:
             job["checks"].append("来源表里没有这篇帖子的 ID")
-        job["checks"] += verify(knowledge2, posts2, added)
-        crlf = all(b"\r\n" in p.read_bytes()[:4000] and b"\n" not in p.read_bytes().replace(b"\r\n", b"") for p in files.values())
-        if not crlf:
-            job["checks"].append("换行符被改了（应为 CRLF）")
-        self._step(jid, f"校验：新增 {len(added)} 题，合并 {len(result.get('merged') or [])} 题，"
+        self._step(jid, f"写入：新增 {len(added)} 题，合并 {len(report['merged'])} 题，"
                         + (f"发现 {len(job['checks'])} 个问题" if job["checks"] else "格式检查通过"))
-        if job["undo"]:
-            job["undo"]["files"] = {k: {"backup": str(backup / p.name), "after": sha(p)} for k, p in files.items()}
 
     # ----- 调用 claude -p -----
 

@@ -12,7 +12,7 @@ const st = {
   timer: 0,
 };
 
-let ctx = null; // { postJSON, toast, isActive, reload }
+let ctx = null; // { postJSON, toast, isActive, reload, questions, startCards }
 
 const STALE = "后台服务还是旧版本，没有导入接口：双击「停止 OfferLib」再重新打开 OfferLib";
 const STAGES = [
@@ -22,7 +22,7 @@ const STAGES = [
 ];
 
 const hintText = (env) =>
-  `粘贴小红书或牛客的帖子链接，点「导入」：自动用 ${env?.browser || "浏览器"} 打开帖子抓正文和图片，再由 Claude（${env?.analyzeModel || "opus"}）按规则识图、拆题、去重合并，新题直接写好得分点和答案（状态先记 ❌），写入两份 Markdown。用的是你的 Claude 订阅额度。`;
+  `粘贴小红书或牛客的帖子链接，点「导入」：自动用 ${env?.browser || "浏览器"} 打开帖子抓正文和图片，再由 Claude（${env?.analyzeModel || "opus"}）按规则识图、拆题、去重合并，新题直接写好得分点和答案，状态记 ⏳ 待作答（不计入学习总结，做过一次卡片才算），写入两份 Markdown。用的是你的 Claude 订阅额度。`;
 
 const envText = (env) =>
   env.stale
@@ -48,7 +48,40 @@ function view() {
     </form>
     <div class="imp-env ${st.env?.stale ? "stale" : ""}">${st.env ? esc(envText(st.env)) : "检查环境…"}</div>
     <div id="impJob">${jobView()}</div>
+    <div id="impPending">${pendingView()}</div>
   </div>`;
+}
+
+// 已导入、答案已写好、还没做过的题（⏳ 且有得分点），按来源帖分组
+function pendingView() {
+  const { all: qs, groups: sorted } = pendingGroups();
+  if (!qs.length) return "";
+  return `<div class="card imp-pending">
+    <h3>已导入、还没做过 <b>${qs.length}</b> 题 <button class="btn small primary" data-cards="all">全部做卡片</button></h3>
+    <p class="imp-meta">状态是 ⏳ 待作答：答案和得分点已经写好，但不计入学习总结；在卡片复习里第一次做完，才按结果变成 ✅ / 🟡 / ❌ 并记为「首次作答」。卡片复习的「新题」也会抽到它们。</p>
+    ${sorted
+      .map(
+        ([src, items], gi) => `<div class="imp-pgroup"><div class="imp-phead">${esc(src)} · ${items.length} 题 <button class="btn small" data-cards="${gi}">做卡片</button></div>
+        <ul>${items.map((q) => `<li><a href="#q/${encodeURIComponent(q.id)}" class="imp-q">${esc(q.id)}</a> ${esc(q.title)}</li>`).join("")}</ul></div>`
+      )
+      .join("")}
+  </div>`;
+}
+
+export function updatePending() {
+  const box = document.querySelector("#impPending");
+  if (box) box.innerHTML = pendingView();
+}
+
+function pendingGroups() {
+  const qs = (ctx?.questions() || []).filter((q) => q.status === "⏳" && q.points.length);
+  const groups = new Map();
+  for (const q of qs) {
+    const src = q.sources[q.sources.length - 1] || "未知来源";
+    if (!groups.has(src)) groups.set(src, []);
+    groups.get(src).push(q);
+  }
+  return { all: qs, groups: [...groups.entries()].sort((a, b) => b[0].localeCompare(a[0])) };
 }
 
 function stageBar(j) {
@@ -143,6 +176,14 @@ function bind(el) {
     } catch (err) {
       ctx.toast(/HTTP 404/.test(err.message) ? STALE : err.message);
     }
+  });
+  el.querySelector("#impPending")?.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-cards]");
+    if (!b) return;
+    const { all, groups } = pendingGroups();
+    if (b.dataset.cards === "all") return ctx.startCards(all.map((q) => q.id), "导入后待作答");
+    const g = groups[+b.dataset.cards];
+    if (g) ctx.startCards(g[1].map((q) => q.id), `待作答 · ${g[0]}`);
   });
   // 结果区是局部刷新的，撤销按钮用事件委托
   el.querySelector("#impJob")?.addEventListener("click", async (e) => {
