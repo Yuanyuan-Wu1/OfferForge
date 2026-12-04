@@ -8,21 +8,28 @@
 只用 Python 标准库，不需要安装任何依赖。服务只绑定 127.0.0.1。
 唯一的写操作是卡片复习的 /api/review：在对应题目下追加一行「- 复习：」并更新「状态」，
 其余内容一个字节都不改（保留 BOM 和 CRLF 换行）。
-/api/grade 把卡片上的回答转给 DeepSeek 判分（密钥放在 secrets.json，不进 git）。
+/api/grade 把卡片上的回答转给 DeepSeek 判分；/api/asr/* 把录音转给阿里云百炼 fun-asr-realtime 识别
+（密钥都放在 secrets.json，不进 git）。
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
+import hashlib
 import json
 import mimetypes
 import os
 import re
+import socket
+import ssl
 import sys
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.request
+import uuid
 import webbrowser
 from datetime import datetime
 from http import HTTPStatus
@@ -201,11 +208,13 @@ GRADE_SYSTEM = """你是面试复习的判分助手。用户在复习一道后�
 
 【关于语音识别】用户的回答多半来自语音识别，中英混杂（中文叙述夹英文术语、类名、命令）。识别会出错：
 英文术语被听成发音相近的英文词或中文谐音，中文被听成同音字。判分时按以下规则处理：
-1. 发音或拼写相近、且放回上下文后能和某个得分点的术语对上 → 按用户本意理解，不因识别错误扣分。
-   例：look → lock，Cloud → Claude，卡斯 → CAS，锁升机 → 锁升级，red is → Redis，围了泰 → volatile。
-2. 两个词发音不像、或本身就是不同概念 → 不做纠正，按原文判。例：说的是 lock，得分点要求 volatile，就是没答出或答错。
+1. 只纠正「读音相同或相近」的识别错误，而且纠正成和原词读音对应的那个词（不是纠正成得分点里的术语）。
+   例：look → lock，Cloud → Claude，卡斯 → CAS，锁升机 → 锁升级，red is → Redis，围了泰 → volatile，县城 → 线程。
+2. 纠正后的词和得分点要求的术语如果是不同概念，那就是用户真的说成了这个词，不能替用户换成正确术语：
+   例：县城 → 线程（读音纠正），但得分点要求的是「事务」—— 用户说的是线程，属于概念说错，按 wrong 或 miss 判，并在 reason 里点明。
+   读音不像的词更不能纠正：说的是 lock，得分点要求 volatile，就是没答出或答错。
 3. 拿不准是识别错误还是真的说错 → 不替用户圆，判 miss，并在 reason 里写出原词，方便用户复核。
-4. 你做的每一处纠正都要列进 corrections。
+4. 你做的每一处纠正都要列进 corrections（from 是识别出的原词，to 是读音对应的词）。
 
 【判分标准】
 - hit：用户表达出了这条得分点的核心意思（措辞可以不同、可以更简略，但关键信息不能缺）。
@@ -315,6 +324,406 @@ class Grader:
                 "model": data.get("model", cfg["deepseekModel"]), "tokens": usage.get("total_tokens")}
 
 
+class AsrError(Exception):
+    pass
+
+
+ASR_WORDS_PATH = ROOT / "asr-words.txt"
+EN_TERM = re.compile(r"[A-Za-z][A-Za-z0-9]*(?:[_.\-/][A-Za-z0-9]+)*(?: [A-Z][A-Za-z0-9]*)*")
+
+
+def load_asr_words(path: Path = ASR_WORDS_PATH) -> tuple[list[str], list[tuple[str, str]]]:
+    """asr-words.txt：每行一个热词；「错 => 对」是识别后的固定纠正；# 开头是注释。"""
+    hotwords, fixes = [], []
+    if path.exists():
+        for line in path.read_text(encoding="utf-8-sig").splitlines():
+            line = line.split("#", 1)[0].strip()
+            if "=>" in line:
+                wrong, right = (s.strip() for s in line.split("=>", 1))
+                if wrong and right:
+                    fixes.append((wrong, right))
+            elif line and line not in hotwords:
+                hotwords.append(line)
+    return hotwords, fixes
+
+
+def en_terms(text: str) -> list[str]:
+    """从题目和得分点里取英文术语（Read View、trx_id、ReentrantLock、RC），用来规整识别结果的大小写和空格。"""
+    out = []
+    for m in EN_TERM.finditer(text or ""):
+        t = m.group(0)
+        if len(t) >= 2 and t not in out:
+            out.append(t)
+    return sorted(out, key=len, reverse=True)
+
+
+def normalize_transcript(text: str, terms: list[str], fixes: list[tuple[str, str]]) -> str:
+    """识别结果后处理：英文术语恢复成得分点里的写法（readview / read view → Read View），再套固定纠正表。"""
+    for term in terms:
+        # 按分隔符和驼峰拆开：ReentrantLock → Reentrant Lock，能匹配 reentrant lock / reentrantlock
+        parts = [w for p in re.split(r"[\s_.\-/]+", term) for w in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+", p)]
+        if not parts:
+            continue
+        pattern = r"(?<![A-Za-z0-9])" + r"[\s_.\-/]*".join(re.escape(p) for p in parts) + r"(?![A-Za-z0-9])"
+        text = re.sub(pattern, lambda _m, t=term: t, text, flags=re.IGNORECASE)
+    for wrong, right in fixes:
+        text = text.replace(wrong, right)
+    return text
+
+
+def read_secrets(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        return data if isinstance(data, dict) else {}
+    except (ValueError, OSError):
+        return {}
+
+
+class WebSocket:
+    """够用的 WebSocket 客户端（RFC 6455，只用标准库）：握手、带掩码发送、收文本帧、回 pong。"""
+
+    def __init__(self, url: str, headers: dict, timeout: float = 15) -> None:
+        u = urlparse(url)
+        port = u.port or (443 if u.scheme == "wss" else 80)
+        sock = socket.create_connection((u.hostname, port), timeout=timeout)
+        if u.scheme == "wss":
+            sock = ssl.create_default_context().wrap_socket(sock, server_hostname=u.hostname)
+        self.sock = sock
+        self.send_lock = threading.Lock()
+        key = base64.b64encode(os.urandom(16)).decode()
+        lines = [f"GET {u.path or '/'}{'?' + u.query if u.query else ''} HTTP/1.1", f"Host: {u.netloc}",
+                 "Upgrade: websocket", "Connection: Upgrade", f"Sec-WebSocket-Key: {key}", "Sec-WebSocket-Version: 13"]
+        lines += [f"{k}: {v}" for k, v in headers.items()]
+        sock.sendall(("\r\n".join(lines) + "\r\n\r\n").encode())
+        resp = b""
+        while b"\r\n\r\n" not in resp:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            resp += chunk
+        head, _, rest = resp.partition(b"\r\n\r\n")
+        status = head.split(b"\r\n", 1)[0].decode("latin-1")
+        if " 101 " not in status + " ":
+            raise AsrError(f"连接识别服务失败：{status} {rest[:200].decode('utf-8', 'replace')}")
+        self.buf = rest
+
+    def _recv_exact(self, n: int) -> bytes:
+        while len(self.buf) < n:
+            chunk = self.sock.recv(65536)
+            if not chunk:
+                raise AsrError("识别服务断开了连接")
+            self.buf += chunk
+        out, self.buf = self.buf[:n], self.buf[n:]
+        return out
+
+    def _send_frame(self, opcode: int, data: bytes) -> None:
+        n = len(data)
+        head = bytes([0x80 | opcode])
+        if n < 126:
+            head += bytes([0x80 | n])
+        elif n < 65536:
+            head += bytes([0x80 | 126]) + n.to_bytes(2, "big")
+        else:
+            head += bytes([0x80 | 127]) + n.to_bytes(8, "big")
+        mask = os.urandom(4)
+        masked = bytes(b ^ mask[i % 4] for i, b in enumerate(data)) if n < 4096 else _xor_mask(data, mask)
+        with self.send_lock:
+            self.sock.sendall(head + mask + masked)
+
+    def send_text(self, obj: dict) -> None:
+        self._send_frame(0x1, json.dumps(obj, ensure_ascii=False).encode("utf-8"))
+
+    def send_binary(self, data: bytes) -> None:
+        self._send_frame(0x2, data)
+
+    def recv_text(self) -> str | None:
+        """返回下一条文本消息；对方关闭连接时返回 None。"""
+        parts, opcode = [], None
+        while True:
+            b1, b2 = self._recv_exact(2)
+            op, fin, n = b1 & 0x0F, b1 & 0x80, b2 & 0x7F
+            if n == 126:
+                n = int.from_bytes(self._recv_exact(2), "big")
+            elif n == 127:
+                n = int.from_bytes(self._recv_exact(8), "big")
+            mask = self._recv_exact(4) if b2 & 0x80 else None
+            data = self._recv_exact(n)
+            if mask:
+                data = _xor_mask(data, mask)
+            if op == 0x8:
+                return None
+            if op == 0x9:
+                self._send_frame(0xA, data)
+                continue
+            if op == 0xA:
+                continue
+            if op in (0x1, 0x2):
+                opcode, parts = op, [data]
+            elif op == 0x0:
+                parts.append(data)
+            if fin and opcode is not None:
+                return b"".join(parts).decode("utf-8", "replace")
+
+    def close(self) -> None:
+        try:
+            self._send_frame(0x8, b"")
+        except (OSError, AsrError):
+            pass
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+def _xor_mask(data: bytes, mask: bytes) -> bytes:
+    n = len(data)
+    key = int.from_bytes((mask * (n // 4 + 1))[:n], "big")
+    return (int.from_bytes(data, "big") ^ key).to_bytes(n, "big")
+
+
+class AsrSession:
+    """一次录音 = 一个 fun-asr-realtime 任务：浏览器边录边把 16k PCM 推过来，这里转发给云端，随时可取当前文字。"""
+
+    def __init__(self, ws: WebSocket, task_id: str, context: str) -> None:
+        self.ws, self.task_id, self.context = ws, task_id, context
+        self.sentences: dict[int, str] = {}
+        self.started, self.finished = threading.Event(), threading.Event()
+        self.error = ""
+        self.seconds = 0
+        self.touched = time.time()
+        threading.Thread(target=self._reader, daemon=True).start()
+
+    def _reader(self) -> None:
+        try:
+            while True:
+                raw = self.ws.recv_text()
+                if raw is None:
+                    if not self.finished.is_set():
+                        self.error = self.error or "识别服务提前关闭了连接"
+                    break
+                msg = json.loads(raw)
+                header, payload = msg.get("header") or {}, msg.get("payload") or {}
+                event = header.get("event")
+                if event == "task-started":
+                    self.started.set()
+                elif event == "result-generated":
+                    s = (payload.get("output") or {}).get("sentence") or {}
+                    if s.get("heartbeat"):
+                        continue
+                    self.sentences[int(s.get("sentence_id") or 0)] = s.get("text") or ""
+                    if s.get("sentence_end"):
+                        self.seconds += int(((payload.get("usage") or {}).get("duration")) or 0)
+                elif event == "task-finished":
+                    break
+                elif event == "task-failed":
+                    self.error = f"{header.get('error_code', '')}：{header.get('error_message', '')}"
+                    break
+        except (OSError, ValueError, AsrError) as e:
+            if not self.finished.is_set():
+                self.error = self.error or f"识别连接出错：{e}"
+        finally:
+            self.started.set()
+            self.finished.set()
+            self.ws.close()
+
+    def text(self) -> str:
+        return "".join(self.sentences[k] for k in sorted(self.sentences))
+
+    def feed(self, pcm: bytes) -> None:
+        self.touched = time.time()
+        if self.error:
+            raise AsrError(self.error)
+        if pcm and not self.finished.is_set():
+            for i in range(0, len(pcm), 32000):  # 一帧最多 1 秒音频
+                self.ws.send_binary(pcm[i:i + 32000])
+
+    def finish(self, timeout: float = 20) -> str:
+        if not self.finished.is_set():
+            try:
+                self.ws.send_text({"header": {"action": "finish-task", "task_id": self.task_id, "streaming": "duplex"},
+                                   "payload": {"input": {}}})
+            except (OSError, AsrError):
+                pass
+            self.finished.wait(timeout)
+        if self.error:
+            raise AsrError(self.error)
+        return self.text()
+
+    def cancel(self) -> None:
+        self.finished.set()
+        self.ws.close()
+
+
+class Asr:
+    """阿里云百炼 fun-asr-realtime 语音识别。密钥和 DeepSeek 一样放在 secrets.json，每次都重新读。
+
+    - 每道题把题目和得分点作为「上下文增强」传给模型（上限 400 字）；
+    - asr-words.txt 里的术语同步成云端「预编译热词表」，内容变了自动更新（两次更新至少隔 5 分钟）；
+    - 识别结果再做英文术语大小写规整和固定纠正（normalize_transcript）。
+    """
+
+    DEFAULTS = {
+        "dashscopeApiKey": "",
+        "asrModel": "fun-asr-realtime",
+        "dashscopeWsUrl": "wss://dashscope.aliyuncs.com/api-ws/v1/inference",
+        "dashscopeHttpUrl": "https://dashscope.aliyuncs.com/api/v1/services/audio/asr/customization",
+    }
+
+    def __init__(self, secrets_path: Path) -> None:
+        self.path = secrets_path
+        self.vocab_path = secrets_path.with_name("asr-vocab.json")  # 云端热词表的 id 和内容指纹（本机状态，不进 git）
+        self.sessions: dict[str, AsrSession] = {}
+        self.lock = threading.Lock()
+        self.vocab_lock = threading.Lock()
+        self.vocab_error = ""
+        threading.Thread(target=self._reaper, daemon=True).start()
+
+    def settings(self) -> dict:
+        cfg = dict(self.DEFAULTS)
+        cfg.update({k: v for k, v in read_secrets(self.path).items() if k in self.DEFAULTS and v})
+        cfg["dashscopeApiKey"] = (cfg["dashscopeApiKey"] or os.environ.get("DASHSCOPE_API_KEY", "")).strip()
+        return cfg
+
+    def status(self) -> dict:
+        cfg = self.settings()
+        vocab = read_secrets(self.vocab_path)
+        hotwords, fixes = load_asr_words()
+        return {"configured": bool(cfg["dashscopeApiKey"]), "model": cfg["asrModel"], "secretsFile": str(self.path),
+                "hotwords": len(hotwords), "fixes": len(fixes), "vocabularyId": vocab.get("vocabulary_id", ""),
+                "vocabError": self.vocab_error}
+
+    # ---- 热词表 ----
+    @staticmethod
+    def _vocab_items(words: list[str]) -> list[dict]:
+        items = []
+        for w in words:
+            ascii_only = all(ord(c) < 128 for c in w)
+            if (ascii_only and len(w.split()) > 7) or (not ascii_only and len(w) > 15):
+                continue  # 超出热词长度限制
+            items.append({"text": w, "weight": 4, "lang": "en" if ascii_only else "zh"})
+        return items[:2000]
+
+    def _customization(self, cfg: dict, body: dict) -> dict:
+        req = urllib.request.Request(
+            cfg["dashscopeHttpUrl"], data=json.dumps({"model": "speech-biasing", "input": body}, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Authorization": "Bearer " + cfg["dashscopeApiKey"]},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return json.loads(r.read().decode("utf-8")).get("output") or {}
+        except urllib.error.HTTPError as e:
+            raise AsrError(f"热词表接口返回 {e.code}：{e.read().decode('utf-8', 'replace')[:300]}")
+        except (urllib.error.URLError, TimeoutError, ValueError) as e:
+            raise AsrError(f"热词表接口调用失败：{e}")
+
+    def sync_vocabulary(self, cfg: dict) -> None:
+        """asr-words.txt 和云端热词表不一致时创建或更新（在后台线程里跑，失败不影响识别）。"""
+        if not self.vocab_lock.acquire(blocking=False):
+            return
+        try:
+            hotwords, _ = load_asr_words()
+            items = self._vocab_items(hotwords)
+            digest = hashlib.sha1(json.dumps([cfg["asrModel"], items], ensure_ascii=False).encode("utf-8")).hexdigest()
+            state = read_secrets(self.vocab_path)
+            if state.get("digest") == digest and state.get("vocabulary_id"):
+                return
+            if not items:
+                return
+            vid = state.get("vocabulary_id")
+            if vid and state.get("target_model") == cfg["asrModel"]:
+                if time.time() - float(state.get("updated") or 0) < 300:
+                    return  # 官方要求两次更新至少间隔 5 分钟，下次再同步
+                self._customization(cfg, {"action": "update_vocabulary", "vocabulary_id": vid, "vocabulary": items})
+            else:
+                vid = self._customization(cfg, {"action": "create_vocabulary", "target_model": cfg["asrModel"],
+                                                "prefix": "offerlib", "vocabulary": items}).get("vocabulary_id")
+                if not vid:
+                    raise AsrError("创建热词表没有返回 vocabulary_id")
+            self.vocab_path.write_text(json.dumps({"vocabulary_id": vid, "target_model": cfg["asrModel"], "digest": digest,
+                                                  "updated": time.time(), "count": len(items)}, ensure_ascii=False, indent=2),
+                                      encoding="utf-8")
+            self.vocab_error = ""
+        except AsrError as e:
+            self.vocab_error = str(e)
+        finally:
+            self.vocab_lock.release()
+
+    # ---- 一次录音 ----
+    def start(self, title: str, points: list[str]) -> dict:
+        cfg = self.settings()
+        if not cfg["dashscopeApiKey"]:
+            raise AsrError(f"还没有配置阿里云百炼 API key：在 {self.path} 里填 dashscopeApiKey")
+        threading.Thread(target=self.sync_vocabulary, args=(cfg,), daemon=True).start()
+        state = read_secrets(self.vocab_path)
+        context = "\n".join([title, *points])
+        params = {"format": "pcm", "sample_rate": 16000, "max_sentence_silence": 2000}
+        if state.get("vocabulary_id") and state.get("target_model") == cfg["asrModel"]:
+            params["vocabulary_id"] = state["vocabulary_id"]
+        task_id = uuid.uuid4().hex
+        try:
+            ws = WebSocket(cfg["dashscopeWsUrl"], {"Authorization": "Bearer " + cfg["dashscopeApiKey"]})
+            session = AsrSession(ws, task_id, context)
+            ws.send_text({
+                "header": {"action": "run-task", "task_id": task_id, "streaming": "duplex"},
+                "payload": {"task_group": "audio", "task": "asr", "function": "recognition", "model": cfg["asrModel"],
+                            "parameters": params,
+                            "input": {"context": [{"role": "user", "content": [{"type": "input_text", "text": context[:400]}]}]}},
+            })
+        except (OSError, ssl.SSLError) as e:
+            raise AsrError(f"连不上识别服务：{e}")
+        if not session.started.wait(10) or session.error:
+            session.cancel()
+            raise AsrError(session.error or "识别服务没有响应")
+        if session.finished.is_set():
+            raise AsrError(session.error or "识别任务启动后立即结束了")
+        with self.lock:
+            self.sessions[task_id] = session
+        return {"id": task_id}
+
+    def _get(self, sid: str) -> AsrSession:
+        with self.lock:
+            s = self.sessions.get(sid)
+        if not s:
+            raise AsrError("录音会话已失效，请重新开始录音")
+        return s
+
+    @staticmethod
+    def _normalize(s: AsrSession, raw: str) -> str:
+        hotwords, fixes = load_asr_words()
+        terms = sorted(dict.fromkeys(en_terms(s.context) + [w for w in hotwords if w.isascii()]), key=len, reverse=True)
+        return normalize_transcript(raw, terms, fixes)
+
+    def feed(self, sid: str, pcm: bytes) -> dict:
+        s = self._get(sid)
+        s.feed(pcm)
+        return {"text": self._normalize(s, s.text())}
+
+    def stop(self, sid: str) -> dict:
+        s = self._get(sid)
+        try:
+            raw = s.finish()
+        finally:
+            with self.lock:
+                self.sessions.pop(sid, None)
+        return {"text": self._normalize(s, raw), "raw": raw, "seconds": s.seconds}
+
+    def cancel(self, sid: str) -> dict:
+        with self.lock:
+            s = self.sessions.pop(sid, None)
+        if s:
+            s.cancel()
+        return {"ok": True}
+
+    def _reaper(self) -> None:
+        while True:
+            time.sleep(30)
+            with self.lock:
+                stale = [k for k, s in self.sessions.items() if time.time() - s.touched > 120]
+                dead = [self.sessions.pop(k) for k in stale]
+            for s in dead:
+                s.cancel()
+
+
 PROJECTS_PATH = ROOT / "projects.json"
 ASSET_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".html"}
 ASSET_SKIP_DIRS = {"walkthrough", "node_modules", ".git"}
@@ -373,7 +782,7 @@ class Projects:
         return target
 
 
-def make_handler(library: Library, projects: Projects, writer: ReviewWriter, grader: Grader):
+def make_handler(library: Library, projects: Projects, writer: ReviewWriter, grader: Grader, asr: Asr):
     class Handler(BaseHTTPRequestHandler):
         server_version = "OfferLib/1.0"
 
@@ -402,13 +811,15 @@ def make_handler(library: Library, projects: Projects, writer: ReviewWriter, gra
         def do_POST(self) -> None:  # noqa: N802
             path = urlparse(self.path).path
             actions = {"/api/review": writer.append, "/api/review/undo": writer.undo, "/api/grade": None}
-            if path not in actions:
+            if path not in actions and not path.startswith("/api/asr/"):
                 return self.send_error(HTTPStatus.NOT_FOUND)
             # 防止其他网页跨站写入：要求自定义请求头（跨站请求会先被预检拦下），并核对 Origin
             origin = self.headers.get("Origin")
             host = self.headers.get("Host", "")
             if self.headers.get("X-OfferLib") != "1" or (origin and urlparse(origin).netloc != host):
                 return self.send_json_status(HTTPStatus.FORBIDDEN, {"error": "拒绝跨站写入"})
+            if path.startswith("/api/asr/"):
+                return self.handle_asr(path, {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items()})
             try:
                 length = int(self.headers.get("Content-Length", "0"))
                 body = json.loads(self.rfile.read(min(length, 64 * 1024)).decode("utf-8"))
@@ -425,6 +836,28 @@ def make_handler(library: Library, projects: Projects, writer: ReviewWriter, gra
                 return self.send_json_status(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"写入失败：{e}"})
             return self.send_json({"ok": True, "version": library.version()})
 
+        def handle_asr(self, path: str, query: dict) -> None:
+            """录音会话：start（题目 + 得分点）→ 多次 chunk（16k 16bit 单声道 PCM 原始字节）→ stop 取最终文字。"""
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length > 4 * 1024 * 1024:
+                    return self.send_json_status(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "音频分块太大"})
+                data = self.rfile.read(length)
+                if path == "/api/asr/chunk":
+                    return self.send_json(asr.feed(query.get("id", ""), data))
+                body = json.loads(data.decode("utf-8") or "{}")
+                if path == "/api/asr/start":
+                    return self.send_json(asr.start(str(body.get("title") or ""), [str(p) for p in body.get("points") or []]))
+                if path == "/api/asr/stop":
+                    return self.send_json(asr.stop(str(body.get("id") or "")))
+                if path == "/api/asr/cancel":
+                    return self.send_json(asr.cancel(str(body.get("id") or "")))
+                return self.send_error(HTTPStatus.NOT_FOUND)
+            except AsrError as e:
+                return self.send_json_status(HTTPStatus.BAD_GATEWAY, {"error": str(e)})
+            except (ValueError, json.JSONDecodeError):
+                return self.send_json_status(HTTPStatus.BAD_REQUEST, {"error": "请求格式不对"})
+
         def do_GET(self) -> None:  # noqa: N802
             url = urlparse(self.path)
             path = unquote(url.path)
@@ -433,6 +866,8 @@ def make_handler(library: Library, projects: Projects, writer: ReviewWriter, gra
                 return self.send_json(library.snapshot())
             if path == "/api/grade/status":
                 return self.send_json(grader.status())
+            if path == "/api/asr/status":
+                return self.send_json(asr.status())
             if path == "/api/health":
                 return self.send_json({"app": "OfferLib", "pid": os.getpid()})
             if path == "/api/version":
@@ -503,7 +938,7 @@ def main() -> None:
     # Windows 上 SO_REUSEADDR 允许多个进程绑定同一端口，关掉它，重复启动时直接报错
     ThreadingHTTPServer.allow_reuse_address = sys.platform != "win32"
     try:
-        server = ThreadingHTTPServer(("127.0.0.1", int(config["port"])), make_handler(library, projects, ReviewWriter(library), grader))
+        server = ThreadingHTTPServer(("127.0.0.1", int(config["port"])), make_handler(library, projects, ReviewWriter(library), grader, Asr(grader.path)))
     except OSError as e:
         print(f"[错误] 端口 {config['port']} 已被占用（OfferLib 可能已在运行）：{e}")
         sys.exit(1)

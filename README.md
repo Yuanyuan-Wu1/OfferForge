@@ -46,7 +46,7 @@ python server.py --open
 - **状态**：按这一次的结果定，可升可降：全中 ✅；中一半及以上 🟡；不到一半 ❌（与流程规范 §5.3 一致）。
 - **写回格式**：得分点用 ①② 编号，方便逐条统计：
   `- 复习：2026-12-04 2/4，漏：② 第一次 put 懒加载…｜错：④ 迁移时用 hash…；❌ → 🟡`
-- **说出来 / 打出来（可选）**：卡片正面有输入框，按 `M` 用浏览器语音识别（Edge 走微软在线识别，中文模式，可夹英文术语），或直接打字。按 `Ctrl+Enter` 交给 DeepSeek 判分：翻面时得分点已按它的判断勾好，每条附依据和理由，语音识别错字被它纠正的地方（如 look → lock）单独列出。它的提示词要求：发音相近且对得上得分点的识别错误按本意理解；不同概念（lock 和 volatile）不纠正；拿不准就判漏。
+- **说出来 / 打出来（可选）**：卡片正面有输入框，按 `M` 语音输入，或直接打字。配置了阿里云百炼 key 时用 `fun-asr-realtime` 识别：边说边出字，这道题的题目和得分点会作为上下文发给模型，`asr-words.txt` 里的通用术语同步成云端热词表；识别结果再把英文术语恢复成得分点里的写法（readview → Read View、reentrant lock → ReentrantLock），并套用 `asr-words.txt` 里的固定纠正（事物 → 事务）。没配置时退回浏览器自带的语音识别（Edge 走微软在线识别）。按 `Ctrl+Enter` 交给 DeepSeek 判分（录音中按也行，会先等识别收尾）：翻面时得分点已按它的判断勾好，每条附依据和理由，语音识别错字被它纠正的地方（如 look → lock）单独列出。它的提示词要求：只按读音纠正（县城 → 线程），纠正后和得分点术语是不同概念的（线程 ≠ 事务）照样判错；读音不像的（lock 和 volatile）不纠正；拿不准就判漏。
 - **撤销**：答错手了按 `U` 撤销上一题，会删掉刚写入的那行并恢复原状态。
 - **逐条统计**：题目详情的得分点旁显示「答出 / 考过」；**统计与检查 → 最常漏的得分点** 列出漏、错比例最高的 30 条。
 - 进行中的一轮存在浏览器里，关掉窗口再打开会接着做。
@@ -63,9 +63,15 @@ python server.py --open
 | `S` | 跳过（挪到本轮最后，不记录） |
 | `U` | 撤销上一题 |
 
-### DeepSeek 配置
+### DeepSeek / 语音识别配置
 
 把 API key 填进项目根目录的 `secrets.json`（已在 `.gitignore`，不会上传；格式见 `secrets.example.json`），改完不用重启。`secrets.json` 里没填时会用环境变量 `DEEPSEEK_API_KEY`。模型默认 `deepseek-flash`，可在同一文件里改 `deepseekModel` / `deepseekBaseUrl`。
+
+语音识别用阿里云百炼的 `fun-asr-realtime`：在同一个 `secrets.json` 里填 `dashscopeApiKey`（没填时用环境变量 `DASHSCOPE_API_KEY`），模型名可改 `asrModel`。默认连北京地域的 `wss://dashscope.aliyuncs.com/api-ws/v1/inference`，需要时可用 `dashscopeWsUrl` / `dashscopeHttpUrl` 覆盖。
+
+- **通用术语**：写在 `asr-words.txt`，每行一个热词。第一次录音时自动创建云端热词表，id 记在 `asr-vocab.json`（不进 git）；文件改了会在下次录音时自动更新（官方要求两次更新至少间隔 5 分钟）。
+- **固定纠正**：同一个文件里写 `错 => 对`，只放读音相同、在后端语境里几乎不会是别的意思的词。概念不同的词不要放。
+- **数据流向**：录音只在按下 `M` 期间发送，经本地服务转发给阿里云，不落盘。
 
 麦克风被拒绝时：打开 `edge://settings/content/microphone`，把 `127.0.0.1` 加到允许列表。
 

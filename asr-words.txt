@@ -1,0 +1,251 @@
+# OfferLib 语音识别术语表（fun-asr-realtime）
+#
+# 1) 每行一个热词：服务会把它们同步成阿里云百炼的「预编译热词表」，提高这些词的识别率。
+#    限制：含中文时不超过 15 个字；纯英文按空格最多 7 段；总数不超过 2000。
+#    改了这个文件不用重启，下次录音时自动更新云端热词表（两次更新至少隔 5 分钟）。
+#    每道题的题目和得分点会另外作为「上下文」随录音发送，这里只放跨题通用的术语。
+# 2) 「错 => 对」是识别之后的固定替换，只放读音相同、在后端语境里几乎不会是别的意思的词。
+#    概念不同的词（比如 线程 / 事务）不要放：说错了就该判错，不能替你改对。
+# 3) 英文术语的大小写和空格（readview → Read View）会按得分点里的写法自动规整，不用写在这里。
+
+# ---- 固定纠正 ----
+事物 => 事务
+县城 => 线程
+进城 => 进程
+锁升机 => 锁升级
+红黑数 => 红黑树
+幻度 => 幻读
+脏度 => 脏读
+回标 => 回表
+
+# ---- Java 基础与并发 ----
+线程
+进程
+协程
+线程池
+线程安全
+上下文切换
+死锁
+活锁
+可重入锁
+公平锁
+非公平锁
+读写锁
+自旋锁
+偏向锁
+轻量级锁
+重量级锁
+锁升级
+锁粗化
+锁消除
+乐观锁
+悲观锁
+内存屏障
+可见性
+有序性
+原子性
+指令重排
+红黑树
+链表
+扩容
+树化
+哈希冲突
+扰动函数
+负载因子
+阻塞队列
+拒绝策略
+核心线程数
+最大线程数
+垃圾回收
+新生代
+老年代
+永久代
+元空间
+双亲委派
+类加载
+栈溢出
+内存溢出
+内存泄漏
+强引用
+弱引用
+软引用
+虚引用
+HashMap
+ConcurrentHashMap
+ReentrantLock
+synchronized
+volatile
+AQS
+CAS
+ABA
+ThreadLocal
+CompletableFuture
+LongAdder
+AtomicInteger
+CountDownLatch
+CyclicBarrier
+Semaphore
+JVM
+JDK
+GC
+Monitor
+tryLock
+unlock
+
+# ---- MySQL ----
+事务
+隔离级别
+读未提交
+读已提交
+可重复读
+串行化
+脏读
+不可重复读
+幻读
+快照读
+当前读
+版本链
+回滚
+回滚段
+回表
+覆盖索引
+联合索引
+最左前缀
+索引下推
+聚簇索引
+二级索引
+主键索引
+间隙锁
+临键锁
+记录锁
+行锁
+表锁
+意向锁
+元数据锁
+两阶段提交
+崩溃恢复
+刷盘
+主从复制
+主从延迟
+读写分离
+分库分表
+慢查询
+执行计划
+MySQL
+InnoDB
+MVCC
+Read View
+redo log
+undo log
+binlog
+Buffer Pool
+B+ 树
+WAL
+EXPLAIN
+RC
+RR
+
+# ---- Redis 与缓存 ----
+缓存穿透
+缓存击穿
+缓存雪崩
+缓存一致性
+布隆过滤器
+分布式锁
+看门狗
+过期时间
+淘汰策略
+持久化
+哨兵
+集群
+跳表
+压缩列表
+延时双删
+Redis
+Redisson
+RedLock
+Lua
+TTL
+RDB
+AOF
+ZSet
+Stream
+Pipeline
+Bitmap
+HyperLogLog
+Cache Aside
+Caffeine
+
+# ---- 消息队列与分布式 ----
+消息队列
+消费者
+生产者
+消费组
+重试
+死信队列
+幂等
+顺序消息
+事务消息
+最终一致性
+分布式事务
+本地消息表
+削峰填谷
+限流
+熔断
+降级
+负载均衡
+注册中心
+RocketMQ
+Kafka
+Broker
+Topic
+Outbox
+TCC
+Saga
+Seata
+ZooKeeper
+etcd
+CAP
+QPS
+RPC
+
+# ---- 网络与服务 ----
+长连接
+短连接
+三次握手
+四次挥手
+WebSocket
+HTTP
+SSE
+JWT
+Spring
+Nginx
+
+# ---- AI 应用 ----
+大模型
+向量检索
+向量数据库
+召回
+重排
+混合检索
+上下文工程
+提示词
+工具调用
+智能体
+多智能体
+记忆
+幻觉
+Agent
+LLM
+RAG
+MCP
+A2A
+Prompt
+Embedding
+Reranker
+LangGraph
+LangChain
+BM25
+HNSW
+RRF
+Token

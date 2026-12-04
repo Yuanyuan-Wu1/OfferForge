@@ -918,9 +918,12 @@ function revealCard() {
   renderDetail();
 }
 
-// ---- 作答：输入框 + 浏览器语音识别 + DeepSeek 判分 ----
+// ---- 作答：输入框 + 语音识别 + DeepSeek 判分 ----
+// 语音识别两条路：配了阿里云百炼 key 就用 fun-asr-realtime（带这道题的题目和得分点作上下文，
+// 浏览器把 16k PCM 分块推给本地服务转发，边说边出字）；没配就退回浏览器自带的 Web Speech。
 const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-const mic = { rec: null, on: false };
+const mic = { rec: null, on: false, cloud: null, finishing: null };
+const canMic = () => state.asrStatus?.configured || !!SpeechRec;
 
 function setAnswer(text) {
   state.card.answer = text;
@@ -928,11 +931,18 @@ function setAnswer(text) {
 }
 
 function appendAnswer(piece) {
+  piece = piece.trim();
+  if (!piece) return;
   const ta = $("#cardAnswer");
   const cur = ta ? ta.value : state.card.answer || "";
-  const next = cur + (cur && !/[\s，。,.]$/.test(cur) ? "，" : "") + piece.trim();
+  const next = cur + (cur && !/[\s，。,.]$/.test(cur) ? "，" : "") + piece;
   if (ta) ta.value = next;
   setAnswer(next);
+}
+
+function setInterim(text) {
+  const it = $("#cardInterim");
+  if (it) it.textContent = text;
 }
 
 function micUI() {
@@ -941,13 +951,126 @@ function micUI() {
     b.classList.toggle("rec", mic.on);
     b.lastElementChild.textContent = mic.on ? "停止录音（M）" : "语音输入（M）";
   }
-  const it = $("#cardInterim");
-  if (it && !mic.on) it.textContent = "";
+  if (!mic.on && !mic.finishing) setInterim("");
 }
 
+const MIC_DENIED = "麦克风权限被拒绝：打开 edge://settings/content/microphone，把 127.0.0.1 加到允许列表";
+
 function startMic() {
-  if (!SpeechRec) return toast("这个浏览器不支持语音识别，请用 Edge 打开");
-  if (mic.on) return;
+  if (mic.on || mic.finishing) return;
+  if (state.asrStatus?.configured) return startCloudMic();
+  if (!SpeechRec) return toast("这个浏览器不支持语音识别；可以在 secrets.json 里配置阿里云百炼 key 改用云端识别");
+  startWebSpeech();
+}
+
+// Float32 [-1, 1] → 16bit 小端 PCM
+function toPcm16(chunks) {
+  const n = chunks.reduce((s, c) => s + c.length, 0);
+  const out = new Int16Array(n);
+  let o = 0;
+  for (const c of chunks) {
+    for (let i = 0; i < c.length; i++) {
+      const v = Math.max(-1, Math.min(1, c[i]));
+      out[o++] = v < 0 ? v * 0x8000 : v * 0x7fff;
+    }
+  }
+  return out.buffer;
+}
+
+async function startCloudMic() {
+  const q = cardQuestion();
+  if (!q) return;
+  const cl = { qid: q.id, idx: state.card.idx, id: null, pending: [], chain: Promise.resolve(), error: "", text: "" };
+  mic.cloud = cl;
+  mic.on = true;
+  micUI();
+  setInterim("正在连接识别服务…");
+  try {
+    // 先开麦克风、开始缓存音频，再去建识别会话，连接期间说的话不会丢
+    cl.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+    cl.ctx = new AudioContext({ sampleRate: 16000 });
+    const src = cl.ctx.createMediaStreamSource(cl.stream);
+    cl.node = cl.ctx.createScriptProcessor(4096, 1, 1);
+    cl.node.onaudioprocess = (e) => cl.pending.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+    src.connect(cl.node);
+    cl.node.connect(cl.ctx.destination);
+    if (mic.cloud !== cl) throw new Error("cancelled");
+    cl.id = (await postJSON("/api/asr/start", { title: q.title, points: q.points })).id;
+    if (mic.cloud !== cl || !mic.on) {
+      postJSON("/api/asr/cancel", { id: cl.id }).catch(() => {});
+      return;
+    }
+    setInterim("正在听…");
+    cl.timer = setInterval(() => flushCloud(cl), 300);
+  } catch (err) {
+    releaseCloud(cl);
+    if (mic.cloud !== cl || err.message === "cancelled") return;
+    mic.cloud = null;
+    mic.on = false;
+    micUI();
+    const name = err.name || "";
+    toast(name === "NotAllowedError" ? MIC_DENIED : name === "NotFoundError" ? "没有检测到麦克风" : `无法开始云端识别：${err.message}`);
+  }
+}
+
+function flushCloud(cl) {
+  if (!cl.id || !cl.pending.length) return cl.chain;
+  const body = toPcm16(cl.pending.splice(0));
+  cl.chain = cl.chain.then(async () => {
+    if (cl.error) return;
+    try {
+      const res = await fetch(`/api/asr/chunk?id=${encodeURIComponent(cl.id)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream", "X-OfferLib": "1" },
+        body,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      cl.text = data.text || "";
+      if (mic.cloud === cl && mic.on) setInterim(cl.text || "正在听…");
+    } catch (e) {
+      cl.error = e.message;
+    }
+  });
+  return cl.chain;
+}
+
+function releaseCloud(cl) {
+  clearInterval(cl.timer);
+  try {
+    cl.node?.disconnect();
+    cl.stream?.getTracks().forEach((t) => t.stop());
+    cl.ctx?.close();
+  } catch {
+    /* 已经释放 */
+  }
+}
+
+// 停止云端录音：推完剩余音频、取最终文字；还是同一张卡的正面才写进回答框
+async function stopCloudMic() {
+  const cl = mic.cloud;
+  mic.cloud = null;
+  if (!cl) return;
+  clearInterval(cl.timer);
+  cl.node && (cl.node.onaudioprocess = null);
+  releaseCloud(cl);
+  if (!cl.id) return; // 会话还没建好就停了，startCloudMic 会自己取消
+  setInterim("识别收尾中…");
+  await flushCloud(cl);
+  let text = "";
+  try {
+    if (cl.error) throw new Error(cl.error);
+    text = (await postJSON("/api/asr/stop", { id: cl.id })).text || "";
+  } catch (e) {
+    postJSON("/api/asr/cancel", { id: cl.id }).catch(() => {});
+    toast(`云端识别失败：${e.message}${cl.text ? "（已保留实时结果）" : ""}`);
+    text = cl.text;
+  }
+  const c = state.card;
+  if (c && c.phase === "front" && c.idx === cl.idx && cardQuestion()?.id === cl.qid) appendAnswer(text);
+}
+
+function startWebSpeech() {
   const rec = new SpeechRec();
   rec.lang = "zh-CN";
   rec.continuous = true;
@@ -959,12 +1082,11 @@ function startMic() {
       if (r.isFinal) appendAnswer(r[0].transcript);
       else interim += r[0].transcript;
     }
-    const it = $("#cardInterim");
-    if (it) it.textContent = interim;
+    setInterim(interim);
   };
   rec.onerror = (e) => {
     if (e.error === "no-speech" || e.error === "aborted") return;
-    const msg = { "not-allowed": "麦克风权限被拒绝：打开 edge://settings/content/microphone，把 127.0.0.1 加到允许列表", "audio-capture": "没有检测到麦克风", network: "语音识别服务连不上（需要联网）" }[e.error];
+    const msg = { "not-allowed": MIC_DENIED, "audio-capture": "没有检测到麦克风", network: "语音识别服务连不上（需要联网）" }[e.error];
     toast(msg || `语音识别出错：${e.error}`);
     mic.on = false;
     micUI();
@@ -992,18 +1114,37 @@ function startMic() {
   micUI();
 }
 
+// 返回一个 Promise：云端识别要等最终文字回来（判分前需要 await）
 function stopMic() {
-  if (!mic.on) return;
+  if (mic.finishing) return mic.finishing;
+  if (!mic.on) return Promise.resolve();
   mic.on = false;
+  if (mic.cloud) {
+    mic.finishing = stopCloudMic().finally(() => {
+      mic.finishing = null;
+      micUI();
+    });
+    micUI();
+    return mic.finishing;
+  }
   try {
     mic.rec?.stop();
   } catch {
     /* 已经停了 */
   }
   micUI();
+  return Promise.resolve();
 }
 
 const toggleMic = () => (mic.on ? stopMic() : startMic());
+
+async function loadAsrStatus() {
+  try {
+    state.asrStatus = await (await fetch("/api/asr/status", { cache: "no-store" })).json();
+  } catch {
+    state.asrStatus = { configured: false };
+  }
+}
 
 async function loadGradeStatus() {
   try {
@@ -1017,12 +1158,19 @@ async function gradeCard() {
   const c = state.card;
   const q = cardQuestion();
   if (!q || c.phase !== "front" || state.cardGrading) return;
+  state.cardGrading = true; // 先占住，等录音收尾期间不会重复触发
   const ta = $("#cardAnswer");
   if (ta) setAnswer(ta.value);
+  await stopMic();
+  if (state.card !== c || cardQuestion() !== q || c.phase !== "front") {
+    state.cardGrading = false;
+    return;
+  }
   const answer = (c.answer || "").trim();
-  if (!answer) return toast("先说或打出你的回答，再让 AI 判分；不想作答就直接翻面（Space）");
-  stopMic();
-  state.cardGrading = true;
+  if (!answer) {
+    state.cardGrading = false;
+    return toast("先说或打出你的回答，再让 AI 判分；不想作答就直接翻面（Space）");
+  }
   renderDetail();
   try {
     const res = await fetch("/api/grade", {
@@ -1210,7 +1358,7 @@ function cardView() {
           <textarea id="cardAnswer" rows="5" placeholder="你的回答（可选）：按 M 开始语音输入，或直接打字…" ${busy ? "disabled" : ""}>${esc(c.answer || "")}</textarea>
           <div class="interim" id="cardInterim"></div>
           <div class="ab-actions">
-            ${SpeechRec ? `<button class="btn mic ${mic.on ? "rec" : ""}" id="micBtn" data-card-act="mic"><i></i><span>${mic.on ? "停止录音（M）" : "语音输入（M）"}</span></button>` : ""}
+            ${canMic() ? `<button class="btn mic ${mic.on ? "rec" : ""}" id="micBtn" data-card-act="mic"><i></i><span>${mic.on ? "停止录音（M）" : "语音输入（M）"}</span></button>` : ""}
             <span class="grow"></span>
             <button class="btn" data-card-act="reveal">直接翻面（Space）</button>
             ${gradeBtn}
@@ -1721,7 +1869,7 @@ function cardKey(e) {
   if (c.phase === "front") {
     if (state.cardGrading) return false;
     if (e.key === " ") revealCard();
-    else if (e.key === "Enter") ($("#cardAnswer")?.value.trim() && state.gradeStatus?.configured ? gradeCard() : revealCard());
+    else if (e.key === "Enter") (($("#cardAnswer")?.value.trim() || mic.on) && state.gradeStatus?.configured ? gradeCard() : revealCard());
     else if (e.key === "m" || e.key === "M") toggleMic();
     else if (e.key === "s" || e.key === "S") skipCard();
     else if (e.key === "u" || e.key === "U") undoCard();
@@ -1801,7 +1949,7 @@ document.documentElement.dataset.theme = THEMES.includes(store.get("theme")) ? s
 bind();
 const initialHash = location.hash; // load() 渲染时可能清掉项目 hash，先记下来
 if (/^#(proj|doc)\//.test(initialHash)) state.view = "project";
-Promise.all([loadProjectList(), load({ silent: true }), loadGradeStatus()]).then(() => {
+Promise.all([loadProjectList(), load({ silent: true }), loadGradeStatus(), loadAsrStatus()]).then(() => {
   if (/^#(proj|doc)\//.test(initialHash)) {
     if (location.hash !== initialHash) history.replaceState(null, "", initialHash);
     return applyHash();
