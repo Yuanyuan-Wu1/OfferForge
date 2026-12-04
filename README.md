@@ -36,6 +36,19 @@ python server.py --open
 - 勾选 **自动**：文件一保存就自动刷新。
 - 刷新后右下角会提示变化：新增帖子 / 新增题目 / 状态变化 / 新增复习记录。
 
+## 导入面经（测试版：只抓取）
+
+左侧 **导入面经**：粘贴小红书 / 牛客帖子链接 → **抓取**。服务端会：
+
+1. 检查 Chrome，没开就用默认用户配置最小化启动（带你的登录状态和 Claude in Chrome 扩展）；
+2. 后台调用 `claude -p --chrome`，让 Claude 在你的 Chrome 里打开帖子，读出正文、发布时间和图片地址；
+3. 下载图片到 `runtime/imports/<帖子ID>/`（不进 git），页面展示正文和图片。
+
+- 用的是本机 Claude Code 登录的 **Claude 订阅（Pro）**，不走 API。子进程会去掉 `ANTHROPIC_*` 环境变量，并用 `--setting-sources project,local` 跳过 `~/.claude/settings.json`（那里的 `env` 可能把模型指向别的接口）。
+- 首次使用先在终端登录一次订阅账号：`claude auth login`；Chrome 里的 Claude in Chrome 扩展要登录同一个账号。
+- 模型在 `config.json` 的 `claudeModel` 里改（默认 `sonnet`）。
+- 分析、去重合并、批改还没接入，规则草稿在 `agent/CLAUDE.md`。
+
 ## 卡片复习
 
 左侧 **卡片复习**：看题干和得分点数量 → 自己回忆 → 翻面勾选答出来的得分点 → 提交。

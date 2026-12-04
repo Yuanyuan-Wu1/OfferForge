@@ -13,3 +13,6 @@ asr-vocab.json
 
 # 活动日志（导入 / 新题 / 首次批改的日期，本机状态）
 activity.json
+
+# 导入面经：Claude 子进程工作目录、抓到的帖子和图片（本机状态）
+runtime/

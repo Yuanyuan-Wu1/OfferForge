@@ -598,3 +598,27 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .hm-c:not(.future):hover { outline: 2px solid var(--text); }
 .hm-legend { display: inline-flex; align-items: center; gap: 3px; font-size: 11.5px; color: var(--text-3); }
 .hm-legend .hm-c { cursor: default; }
+
+/* 导入面经 */
+.imp { max-width: 980px; }
+.imp h2 { margin: 4px 0 6px; font-size: calc(20px * var(--fs)); display: flex; align-items: center; gap: 10px; }
+.imp-tag { font-size: 12px; font-weight: 500; color: var(--text-3); border: 1px solid var(--border); border-radius: 10px; padding: 1px 8px; }
+.imp-hint { color: var(--text-2); margin: 0 0 12px; font-size: 13px; }
+.imp-form { display: flex; gap: 8px; }
+.imp-form input { flex: 1; min-width: 0; padding: 8px 10px; border-radius: var(--radius); border: 1px solid var(--border-strong); background: var(--surface); color: var(--text); font: inherit; }
+.imp-form input:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
+.imp-env { color: var(--text-3); font-size: 12px; margin: 6px 0 4px; }
+.imp-log ol { margin: 0; padding-left: 0; list-style: none; font-size: 13px; color: var(--text-2); }
+.imp-log li { padding: 2px 0; }
+.imp-log .t { display: inline-block; width: 52px; color: var(--text-3); font-variant-numeric: tabular-nums; font-family: var(--mono); font-size: 12px; }
+.imp-log .run { color: var(--accent-text); }
+.imp-log .ok { color: var(--st-good); }
+.imp-log .bad { color: var(--st-crit); }
+.imp-err { color: var(--st-crit); font-size: 13px; margin-top: 6px; }
+.imp-title { font-weight: 600; font-size: calc(15px * var(--fs)); margin-bottom: 8px; }
+.imp-desc { white-space: pre-wrap; word-break: break-word; font-family: var(--font); font-size: calc(14px * var(--fs)); line-height: 1.7; margin: 0; padding: 10px 12px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); max-height: 420px; overflow: auto; }
+.imp-meta { color: var(--text-3); font-size: 12px; margin: 8px 0; }
+.imp-imgs { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; }
+.imp-imgs a { position: relative; display: block; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; background: var(--surface); }
+.imp-imgs img { display: block; width: 100%; height: 240px; object-fit: cover; object-position: top; }
+.imp-imgs .imp-err { position: absolute; left: 6px; bottom: 6px; margin: 0; background: var(--surface); padding: 1px 6px; border-radius: 4px; }
