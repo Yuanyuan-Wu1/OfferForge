@@ -1136,7 +1136,7 @@ def main() -> None:
     activity_path.parent.mkdir(exist_ok=True)
     activity = ActivityLog(library, activity_path)
     try:
-        server = ThreadingHTTPServer(("127.0.0.1", int(config["port"])), make_handler(library, projects, ReviewWriter(library), grader, Asr(grader.path), activity, Importer(library, config.get("claudeModel", "sonnet"), config.get("claudeAnalyzeModel", "opus"), config.get("browser", "edge"), config.get("claudeAnalyzeEffort", "medium"))))
+        server = ThreadingHTTPServer(("127.0.0.1", int(config["port"])), make_handler(library, projects, ReviewWriter(library), grader, Asr(grader.path), activity, Importer(library, config.get("claudeModel", "sonnet"), config.get("claudeAnalyzeModel", "opus"), config.get("browser", "edge"), config.get("claudeAnalyzeEffort", "medium"), config.get("projectRepos", []))))
     except OSError as e:
         print(f"[错误] 端口 {config['port']} 已被占用（OfferLib 可能已在运行）：{e}")
         sys.exit(1)

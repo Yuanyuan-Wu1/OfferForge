@@ -83,13 +83,14 @@ ANALYZE_PROMPT = """【导入】
 你**不改任何文件**，最后只输出 §3.6 的 JSON，由 OfferLib 写入。
 
 建议的步骤（尽量少轮次）：
-1. 同一轮里并行 Read 全部图片和两张项目卡。
+1. 同一轮里并行 Read 全部图片和两张项目卡；按 §3.3.1 先判断问法的前提在用户项目里成不成立。
 2. 对照下面的索引完成拆题、去重、定插入位置；只有拿不准是不是同一题时，才用 Grep + Read（offset/limit，30 行以内）看那一道已有题。
 3. 直接输出 JSON。
 
 ## 文件（只读）
 - 按知识点文档：{knowledge}（共 {k_lines} 行，不要整篇读）
 - 项目卡：{cards}
+- 项目仓库（只读，只按项目卡给的代码位置定点读，或 Grep 依赖文件确认用没用某技术）：{repos}
 
 ## 帖子
 - 链接：{url}
@@ -289,13 +290,14 @@ def verify(knowledge: str, posts: str, added: list[str]) -> list[str]:
 class Importer:
     """同一时间只跑一个任务；任务状态存在内存里并落盘到 runtime/jobs/，前端轮询。"""
 
-    def __init__(self, library, model: str = "sonnet", analyze_model: str = "opus", browser: str = "edge", effort: str = "medium") -> None:
+    def __init__(self, library, model: str = "sonnet", analyze_model: str = "opus", browser: str = "edge", effort: str = "medium", repos: list | None = None) -> None:
         self.library = library  # server.Library：files["knowledge"] / files["posts"] / notes_dir
         self.model = model
         self.analyze_model = analyze_model
         self.effort = effort if effort in ("low", "medium", "high", "xhigh", "max") else "medium"
         self.browser = browser if browser in BROWSERS else "edge"
         self.bname = BROWSERS[self.browser]["name"]
+        self.repos = [Path(r) for r in (repos or [])]  # 项目仓库：只读，按项目卡给的代码位置定点查
         self.jobs: dict[str, dict] = {}
         self.lock = threading.Lock()
         self.current: str | None = None
@@ -472,12 +474,13 @@ class Importer:
         notes = self.library.notes_dir
         cards = "、".join(str(p) for p in sorted((notes / "项目卡").glob("*.md"))) or "（没有）"
         images = [i for i in post["images"] if not i.get("error")]
+        repos = [r for r in self.repos if r.is_dir()]
         prompt = ANALYZE_PROMPT.format(
             knowledge=files["knowledge"], cards=cards, k_lines=len(knowledge.splitlines()),
             url=post["url"], pid=post["postId"], platform=post["platform"], date=post["date"], title=post["title"],
             desc=post["desc"].strip() or "（正文为空，题目在图片里）", n_images=len(images),
             images="\n".join(f"{k}. {i['path']}" for k, i in enumerate(images, 1)) or "（无）",
-            index=index, maxids="、".join(f"{m}-{n:02d}" for m, n in sorted(maxids.items())),
+            repos="、".join(str(r) for r in repos) or "（没有）", index=index, maxids="、".join(f"{m}-{n:02d}" for m, n in sorted(maxids.items())),
         )
         (backup / "prompt.md").write_text(prompt, encoding="utf-8")
         # 导入时 Claude 只读：识图、查项目卡、必要时看一两道已有题；写文件由 import_writer 完成
@@ -486,7 +489,7 @@ class Importer:
             "--allowedTools", "Read,Grep,Glob",
             "--disallowedTools", "Bash,Edit,MultiEdit,Write,NotebookEdit,WebFetch,WebSearch,Task,Agent",
             "--add-dir", str(notes), "--add-dir", str(IMPORTS_DIR / post["postId"]),
-        ]
+        ] + [a for r in repos for a in ("--add-dir", str(r))]
         self._step(jid, f"调用 Claude（{self.analyze_model}，{self.effort}）识图、拆题、去重合并、写答案")
         text = self._claude(jid, args, prompt, AGENT_DIR, 1800)
         (backup / "result.txt").write_text(text, encoding="utf-8")

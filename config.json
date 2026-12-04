@@ -6,5 +6,9 @@
   "browser": "edge",
   "claudeModel": "sonnet",
   "claudeAnalyzeModel": "opus",
-  "claudeAnalyzeEffort": "medium"
+  "claudeAnalyzeEffort": "medium",
+  "projectRepos": [
+    "E:/study files/code/github/ai-platform",
+    "E:/study files/code/github/AgentEcommerce"
+  ]
 }
