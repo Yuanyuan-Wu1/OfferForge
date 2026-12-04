@@ -512,7 +512,7 @@ class AsrSession:
                         continue
                     self.sentences[int(s.get("sentence_id") or 0)] = s.get("text") or ""
                     if s.get("sentence_end"):
-                        self.seconds += int(((payload.get("usage") or {}).get("duration")) or 0)
+                        self.seconds = max(self.seconds, int(((payload.get("usage") or {}).get("duration")) or 0))
                 elif event == "task-finished":
                     break
                 elif event == "task-failed":
