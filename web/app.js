@@ -860,6 +860,7 @@ function startCards(qs, scope) {
   if (!list.length) return toast("这些题里没有可以做卡片的题（需要已批改且有得分点）");
   state.card = { queue: list.map((q) => q.id), idx: 0, phase: "front", marks: [], results: [], scope, date: srs.todayStr() };
   saveCard();
+  recheckKeys();
   if (state.view !== "cards") {
     state.view = "cards";
     renderViews();
@@ -1138,6 +1139,13 @@ function stopMic() {
 
 const toggleMic = () => (mic.on ? stopMic() : startMic());
 
+// 重新查 DeepSeek / 语音识别的配置状态（服务重启的空档里加载页面会误判成未配置）
+async function recheckKeys(announce = false) {
+  await Promise.all([loadGradeStatus(), loadAsrStatus()]);
+  if (state.view === "cards") renderDetail();
+  if (announce) toast(state.gradeStatus?.configured ? "已检测到 DeepSeek key，可以 AI 判分了" : `仍未检测到 DeepSeek key：在 ${state.gradeStatus?.secretsFile || "secrets.json"} 里填 deepseekApiKey`);
+}
+
 async function loadAsrStatus() {
   try {
     state.asrStatus = await (await fetch("/api/asr/status", { cache: "no-store" })).json();
@@ -1348,7 +1356,7 @@ function cardView() {
     const busy = state.cardGrading;
     const gradeBtn = gs.configured
       ? `<button class="btn primary" data-card-act="grade" ${busy ? "disabled" : ""}>${busy ? "判分中…" : "AI 判分并翻面（Ctrl+Enter）"}</button>`
-      : `<button class="btn" disabled title="在 ${esc(gs.secretsFile || "secrets.json")} 里填 DeepSeek API key 后可用">AI 判分（未配置 key）</button>`;
+      : `<button class="btn" data-card-act="recheck" title="在 ${esc(gs.secretsFile || "secrets.json")} 里填 DeepSeek API key 后可用；点一下重新检查">AI 判分（未配置 key，点此重新检查）</button>`;
     return `<div class="detail card-mode">${head}
       <div class="card flash-card front">
         <div class="pt-dots">${q.points.map(() => "<i></i>").join("")}</div>
@@ -1685,6 +1693,7 @@ function bind() {
         }
         if (a === "reveal") return revealCard();
         if (a === "grade") return gradeCard();
+        if (a === "recheck") return recheckKeys(true);
         if (a === "mic") return toggleMic();
         if (a === "submit") return submitCard();
         if (a === "allhit") return submitCard({ allHit: true });
