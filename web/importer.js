@@ -16,8 +16,9 @@ let ctx = null;
 const hintText = (env) =>
   `粘贴小红书或牛客的帖子链接。会自动使用 ${env?.browser || "浏览器"}（没开时最小化启动），由 Claude 通过 Claude in Chrome 扩展读出正文和图片，用的是你的 Claude 订阅额度。`;
 
+const STALE = "后台服务还是旧版本，没有导入接口：双击「停止 OfferLib」再重新打开 OfferLib";
 const envText = (env) =>
-  [env.claude ? "Claude Code ✓" : "Claude Code ✗ 没找到", env.browserFound ? `${env.browser} ✓` : `${env.browser || "浏览器"} ✗ 没找到`].join("　"); // { postJSON, toast, isActive }
+  env.stale ? STALE : [env.claude ? "Claude Code ✓" : "Claude Code ✗ 没找到", env.browserFound ? `${env.browser} ✓` : `${env.browser || "浏览器"} ✗ 没找到`].join("　"); // { postJSON, toast, isActive }
 
 export function render(el, c) {
   ctx = c;
@@ -39,7 +40,7 @@ function view() {
       <input id="impUrl" type="url" placeholder="https://www.xiaohongshu.com/explore/…" value="${esc(st.url)}" autocomplete="off" ${busy ? "disabled" : ""}>
       <button class="btn primary" type="submit" ${busy ? "disabled" : ""}>${busy ? "抓取中…" : "抓取"}</button>
     </form>
-    <div class="imp-env">${esc(envLine)}</div>
+    <div class="imp-env ${env?.stale ? "stale" : ""}">${esc(envLine)}</div>
     <div id="impJob">${jobView()}</div>
   </div>`;
 }
@@ -86,14 +87,16 @@ function bind(el) {
       refresh();
       poll();
     } catch (err) {
-      ctx.toast(err.message);
+      ctx.toast(/HTTP 404/.test(err.message) ? STALE : err.message);
     }
   });
 }
 
 async function loadEnv() {
   try {
-    st.env = await (await fetch("/api/import/status")).json();
+    const res = await fetch("/api/import/status");
+    // 前端文件是直接从磁盘读的，后台服务没重启时会有新页面、旧接口
+    st.env = res.ok ? await res.json() : { stale: true };
   } catch {
     st.env = { claude: false, browser: "浏览器", browserFound: false };
   }
@@ -134,6 +137,7 @@ function refresh() {
   if (input) input.disabled = busy;
   const envEl = root.querySelector(".imp-env");
   if (envEl && st.env) envEl.textContent = envText(st.env);
+  envEl?.classList.toggle("stale", !!st.env?.stale);
   const hint = root.querySelector(".imp-hint");
   if (hint) hint.textContent = hintText(st.env);
   root.querySelector("#impJob").innerHTML = jobView();

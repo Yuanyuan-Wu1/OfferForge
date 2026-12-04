@@ -608,6 +608,7 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .imp-form input { flex: 1; min-width: 0; padding: 8px 10px; border-radius: var(--radius); border: 1px solid var(--border-strong); background: var(--surface); color: var(--text); font: inherit; }
 .imp-form input:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
 .imp-env { color: var(--text-3); font-size: 12px; margin: 6px 0 4px; }
+.imp-env.stale { color: var(--st-crit); }
 .imp-log ol { margin: 0; padding-left: 0; list-style: none; font-size: 13px; color: var(--text-2); }
 .imp-log li { padding: 2px 0; }
 .imp-log .t { display: inline-block; width: 52px; color: var(--text-3); font-variant-numeric: tabular-nums; font-family: var(--mono); font-size: 12px; }
