@@ -553,3 +553,48 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
   .layout.wide { grid-template-columns: 210px 1fr; }
   .chips { display: none; }
 }
+
+/* ---------- 统计与检查：二级栏目 ---------- */
+.subtabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin: 0 0 14px; }
+.subtab { background: none; border: 0; border-bottom: 2px solid transparent; color: var(--text-2); padding: 8px 14px; font: inherit; font-size: calc(14px * var(--fs)); cursor: pointer; margin-bottom: -1px; }
+.subtab:hover { color: var(--text); }
+.subtab.active { color: var(--text); font-weight: 600; border-bottom-color: var(--accent); }
+
+/* ---------- 学习总结 ---------- */
+.sum-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 16px 0 4px; }
+.sum-bar .grow { flex: 1; }
+.sum-label { font-size: calc(16px * var(--fs)); min-width: 150px; text-align: center; }
+.seg-btns { display: inline-flex; border: 1px solid var(--border-strong); border-radius: 8px; overflow: hidden; }
+.seg-btns button { background: var(--surface-2); color: var(--text-2); border: 0; padding: 5px 12px; font: inherit; cursor: pointer; }
+.seg-btns button + button { border-left: 1px solid var(--border-strong); }
+.seg-btns button.active { background: var(--accent-soft); color: var(--accent-text, var(--accent)); font-weight: 600; }
+.mini-chip { display: inline-block; border: 1px solid var(--border); background: var(--surface-2); border-radius: 999px; padding: 1px 8px; margin: 2px 4px 2px 0; font-size: calc(12px * var(--fs)); white-space: nowrap; }
+.mini-chip b { color: var(--text-2); font-weight: 600; margin-left: 2px; }
+.topic-chips { line-height: 2; }
+.kp-card { margin-top: 12px; }
+.kp-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
+.kp-head .grow { flex: 1; }
+.kp-head .section-sub { margin: 0; }
+.kp-text { width: 100%; box-sizing: border-box; resize: vertical; background: var(--code-bg, var(--surface-2)); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; font: inherit; font-size: calc(13.5px * var(--fs)); line-height: 1.7; }
+
+/* 热力图：单色深浅（主题强调色），0 = 空格；状态绿留给「✅ 已掌握」 */
+.hm-card { padding: 14px 16px; }
+.hm-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; font-size: calc(13px * var(--fs)); color: var(--text-2); margin-bottom: 10px; }
+.hm-head b { color: var(--text); }
+.hm-scroll { overflow-x: auto; padding-bottom: 2px; }
+.hm { --cell: 12px; --gap: 3px; display: grid; grid-template-columns: auto 1fr; grid-template-rows: auto auto; column-gap: 6px; row-gap: 4px; width: max-content; }
+.hm-months { grid-column: 2; display: grid; grid-template-columns: repeat(53, var(--cell)); column-gap: var(--gap); font-size: 11px; color: var(--text-3); height: 14px; }
+.hm-months span { white-space: nowrap; overflow: visible; }
+.hm-days { grid-column: 1; grid-row: 2; display: grid; grid-template-rows: repeat(7, var(--cell)); row-gap: var(--gap); font-size: 10.5px; color: var(--text-3); line-height: var(--cell); }
+.hm-grid { grid-column: 2; grid-row: 2; display: grid; grid-auto-flow: column; grid-template-rows: repeat(7, var(--cell)); grid-auto-columns: var(--cell); gap: var(--gap); }
+.hm-c { display: inline-block; width: var(--cell); height: var(--cell); border-radius: 3px; background: var(--surface-3); cursor: pointer; }
+.hm-c.l1 { background: color-mix(in srgb, var(--accent) 30%, var(--surface-3)); }
+.hm-c.l2 { background: color-mix(in srgb, var(--accent) 55%, var(--surface-3)); }
+.hm-c.l3 { background: color-mix(in srgb, var(--accent) 78%, var(--surface-3)); }
+.hm-c.l4 { background: var(--accent); }
+.hm-c.future { background: transparent; cursor: default; }
+.hm-c.sel { outline: 2px solid var(--text-2); outline-offset: 0; }
+.hm-c.today { box-shadow: inset 0 0 0 1.5px var(--text); }
+.hm-c:not(.future):hover { outline: 2px solid var(--text); }
+.hm-legend { display: inline-flex; align-items: center; gap: 3px; font-size: 11.5px; color: var(--text-3); }
+.hm-legend .hm-c { cursor: default; }

@@ -10,3 +10,6 @@ secrets.json
 
 # 云端热词表的 id（本机状态）
 asr-vocab.json
+
+# 活动日志（导入 / 新题 / 首次批改的日期，本机状态）
+activity.json

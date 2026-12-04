@@ -2,6 +2,7 @@ import { buildLibrary, STATUS_ORDER, STATUS_LABEL } from "./parser.js";
 import { render, inline, setLinkResolver } from "./md.js";
 import { parseProject, renderProjectPage, decorateOutline, examSummary } from "./projects.js";
 import * as srs from "./srs.js";
+import * as sum from "./summary.js";
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -38,6 +39,14 @@ const store = {
 
 const state = {
   lib: null,
+  statsTab: store.get("statsTab", "summary"), // 统计与检查的二级栏目：summary 学习总结 / library 题库统计与检查
+  sumMode: "day", // 学习总结的范围：day / week / month
+  sumDate: srs.todayStr(),
+  activity: null, // /api/activity：导入、新题、首次批改的日期
+  activityAt: 0,
+  sumLoading: false,
+  kpList: store.get("kpList", {}), // DeepSeek 生成的知识点清单，按范围缓存
+  kpBusy: false,
   version: "",
   view: store.get("view", "all"),
   cat: null, // { level: 3|4, h3, h4 }
@@ -572,6 +581,8 @@ function renderDetail() {
   if (state.view === "stats") {
     el.innerHTML = statsView();
     $("#detailPane").scrollTop = 0;
+    const hm = el.querySelector(".hm-scroll"); // 热力图默认显示最近的日子
+    if (hm) hm.scrollLeft = hm.scrollWidth;
     return;
   }
   if (state.view === "cards") {
@@ -730,7 +741,7 @@ function postView(p) {
   </div>`;
 }
 
-function statsView() {
+function libraryStatsView() {
   const { questions, posts, checks, tree, preamble } = state.lib;
   const c = countStatus(questions);
   const reviewed = questions.filter((q) => q.reviews.length);
@@ -805,7 +816,7 @@ function statsView() {
     : `<div class="ok">✓ 全部通过：题号无重复，帖子引用全部有效，「出现 N 次」与按帖子统计一致。</div>`;
 
   return `<div class="detail" style="max-width:1100px">
-    <h1 style="font-size:20px;margin:0">统计与检查</h1>
+    ${statsTabs()}
     <div class="tiles">
       <div class="tile"><div class="l">题目</div><div class="v">${questions.length}</div><div class="s">来自 ${posts.length} 篇帖子</div></div>
       <div class="tile"><div class="l">✅ 已掌握</div><div class="v">${solid}</div><div class="s">占可作答题 ${scorable ? Math.round((solid / scorable) * 100) : 0}%</div></div>
@@ -1491,6 +1502,273 @@ function cardSummary() {
   </div>`;
 }
 
+// ---------- 学习总结（统计与检查 › 学习总结） ----------
+function statsTabs() {
+  return `<div class="subtabs">${[
+    ["summary", "学习总结"],
+    ["library", "题库统计与检查"],
+  ]
+    .map(([k, l]) => `<button class="subtab ${state.statsTab === k ? "active" : ""}" data-stats-tab="${k}">${l}</button>`)
+    .join("")}</div>`;
+}
+
+function statsView() {
+  return state.statsTab === "library" ? libraryStatsView() : summaryView();
+}
+
+// 活动日志和项目考核记录是异步加载的：缺了或过期就去取，取完再渲染一次
+function ensureSummaryData(force = false) {
+  if (state.sumLoading) return;
+  const stale = force || !state.activity || Date.now() - state.activityAt > 15000;
+  const missing = state.projectList.filter((p) => p.exists && !state.projects.has(p.id));
+  if (!stale && !missing.length) return;
+  state.sumLoading = true;
+  const jobs = missing.map((p) => ensureProject(p.id).catch(() => null));
+  if (stale)
+    jobs.push(
+      fetch("/api/activity", { cache: "no-store" })
+        .then((r) => r.json())
+        .catch(() => ({ since: "", events: [] }))
+        .then((d) => {
+          state.activity = d;
+          state.activityAt = Date.now();
+        }),
+    );
+  Promise.all(jobs).finally(() => {
+    state.sumLoading = false;
+    if (state.view === "stats" && state.statsTab === "summary") {
+      const y = $("#detailPane").scrollTop;
+      renderDetail();
+      $("#detailPane").scrollTop = y;
+    }
+  });
+}
+
+function summaryData() {
+  const exams = sum.projectExams(state.projectList.map((p) => state.projects.get(p.id)).filter(Boolean));
+  const counts = sum.dailyCounts(state.lib, state.activity, exams);
+  const range = sum.rangeOf(state.sumMode, state.sumDate);
+  const data = sum.collect(state.lib, state.activity, exams, range);
+  const today = srs.todayStr();
+  const activeDays = [...counts.values()].filter((v) => v.total > 0).length;
+  const qs = state.lib.questions;
+  return {
+    exams, counts, range, data, today,
+    ctx: { streak: sum.streak(counts, today), totalDays: activeDays, solid: qs.filter((q) => q.status === "✅").length, scorable: qs.filter((q) => q.status !== "📝").length },
+  };
+}
+
+const kpKey = (r) => `${r.mode}:${r.start}`;
+
+function heatmapHtml(counts, range, today) {
+  const cols = sum.heatmapGrid(counts, 53, today);
+  let lastMonth = "";
+  const months = cols
+    .map((col, i) => {
+      const m = col[0].date.slice(0, 7);
+      const label = m !== lastMonth ? `${+m.slice(5)}月` : "";
+      lastMonth = m;
+      return `<span style="grid-column:${i + 1}">${i === 0 ? "" : label}</span>`;
+    })
+    .join("");
+  const cells = cols
+    .flat()
+    .map((c) => {
+      if (c.future) return `<i class="hm-c future"></i>`;
+      const tip = c.total
+        ? `${c.date} ${sum.weekday(c.date)}：共 ${c.total}（复习 ${c.review} · 新学 ${c.learned} · 项目考核 ${c.exam}）`
+        : `${c.date} ${sum.weekday(c.date)}：没有学习记录`;
+      const sel = c.date >= range.start && c.date <= range.end ? " sel" : "";
+      return `<i class="hm-c l${sum.level(c.total)}${sel}${c.date === today ? " today" : ""}" data-hm-date="${c.date}" data-tip="${esc(tip)}"></i>`;
+    })
+    .join("");
+  const year = [...counts.entries()].filter(([d, v]) => d > srs.addDays(today, -365) && v.total > 0);
+  const legend = `<span class="hm-legend">少 ${[0, 1, 2, 3, 4].map((l) => `<i class="hm-c l${l}" data-tip="一天 ${sum.LEVEL_LABEL[l]} 题次"></i>`).join("")} 多</span>`;
+  return `<div class="card hm-card">
+    <div class="hm-head"><span>最近一年学习 <b>${year.length}</b> 天，共 <b>${year.reduce((s, [, v]) => s + v.total, 0)}</b> 题次</span>${legend}</div>
+    <div class="hm-scroll"><div class="hm">
+      <div class="hm-months">${months}</div>
+      <div class="hm-days"><span>一</span><span></span><span>三</span><span></span><span>五</span><span></span><span>日</span></div>
+      <div class="hm-grid">${cells}</div>
+    </div></div>
+    <div class="section-sub" style="margin:6px 0 0">每格 = 当天复习的题次 + 首次批改的题数 + 项目考核条数；点一格查看那天的总结。</div>
+  </div>`;
+}
+
+function distChips(dist) {
+  return STATUS_ORDER.concat("?")
+    .filter((s) => dist[s])
+    .map((s) => `<span class="mini-chip">${s === "?" ? "已删除" : s} ${dist[s]}</span>`)
+    .join("");
+}
+
+function summaryView() {
+  ensureSummaryData();
+  const { counts, range: r, data, today, ctx } = summaryData();
+  const rs = sum.reviewStats(data.reviews);
+  const tp = sum.topics(data);
+  const multiDay = r.mode !== "day";
+  const learnedRes = { "✅": 0, "🟡": 0, "❌": 0 };
+  for (const x of data.learned) if (x.to in learnedRes) learnedRes[x.to]++;
+  const importQs = data.imports.reduce((s, x) => s + x.ids.length, 0);
+  const since = state.activity?.since?.slice(0, 10) || "";
+
+  const modeBtns = [["day", "日"], ["week", "周"], ["month", "月"]]
+    .map(([k, l]) => `<button class="${state.sumMode === k ? "active" : ""}" data-sum-mode="${k}">${l}</button>`)
+    .join("");
+  const bar = `<div class="sum-bar">
+    <div class="seg-btns">${modeBtns}</div>
+    <button class="btn" data-sum-nav="prev" title="上一${r.mode === "day" ? "天" : r.mode === "week" ? "周" : "月"}">‹</button>
+    <b class="sum-label">${esc(r.label)}</b>
+    <button class="btn" data-sum-nav="next" ${r.end >= today ? "disabled" : ""}>›</button>
+    <button class="btn" data-sum-nav="today" ${r.start <= today && r.end >= today ? "disabled" : ""}>回到${r.mode === "day" ? "今天" : r.mode === "week" ? "本周" : "本月"}</button>
+    <span class="grow"></span>
+    <button class="btn" data-sum-act="copy" title="复制一段文字，发给 Claude 生成小红书封面">复制总结文本</button>
+    <button class="btn primary" data-sum-act="kp" ${state.kpBusy ? "disabled" : ""} title="让 DeepSeek 把这段时间学过 / 复习过的题整理成知识点清单">${state.kpBusy ? "生成中…" : "生成知识点清单"}</button>
+  </div>`;
+
+  const tiles = `<div class="tiles">
+    <div class="tile"><div class="l">复习</div><div class="v">${rs.n}</div><div class="s">${rs.rate != null ? `得分率 ${rs.rate}% · 全中 ${rs.full}` : "没有复习"}</div></div>
+    <div class="tile"><div class="l">新学（首次批改）</div><div class="v">${data.learned.length}</div><div class="s">${data.learned.length ? `✅ ${learnedRes["✅"]} · 🟡 ${learnedRes["🟡"]} · ❌ ${learnedRes["❌"]}` : "—"}</div></div>
+    <div class="tile"><div class="l">导入面经</div><div class="v">${data.imports.length}</div><div class="s">${data.imports.length ? `${importQs} 道题，新题 ${data.newQuestions.length}` : "—"}</div></div>
+    <div class="tile"><div class="l">项目考核</div><div class="v">${data.exams.length}</div><div class="s">项目学习文档里的考核记录</div></div>
+    <div class="tile"><div class="l">连续学习</div><div class="v">${ctx.streak} 天</div><div class="s">累计 ${ctx.totalDays} 天有记录</div></div>
+  </div>`;
+
+  // DeepSeek 知识点清单
+  const items = sum.knowledgeItems(data);
+  const kp = state.kpList[kpKey(r)];
+  const kpStale = kp && kp.ids.join(",") !== items.map((i) => i.id).join(",");
+  const kpCard = kp
+    ? `<div class="card kp-card">
+        <div class="kp-head"><b>知识点清单</b><span class="section-sub">${esc(kp.model || "")}${kp.tokens ? ` · ${kp.tokens} tokens` : ""} · ${kp.ids.length} 道题${kpStale ? " · 题目有变化，可以重新生成" : ""}</span><span class="grow"></span>
+          <button class="btn" data-sum-act="kp">重新生成</button><button class="btn primary" data-sum-act="kp-copy">复制</button></div>
+        <textarea class="kp-text" id="kpText" rows="${Math.min(18, Math.max(4, kp.text.split("\n").length + 1))}">${esc(kp.text)}</textarea>
+      </div>`
+    : "";
+
+  const importTable = data.imports.length
+    ? `<h2 class="section-title">导入的面经</h2>
+      <table class="data-table"><thead><tr>${multiDay ? "<th>日期</th>" : ""}<th>面经</th><th class="num">题数</th><th class="num">新题</th><th class="num">已作答</th><th>答题情况</th></tr></thead><tbody>${data.imports
+        .map((im) => `<tr ${im.post ? `class="clickable" data-sum-post="${im.post.index}"` : ""}>${multiDay ? `<td>${im.date}</td>` : ""}<td>${esc(im.name)}${im.post?.date ? `<div class="section-sub" style="margin:0">发帖 ${im.post.date}</div>` : ""}</td><td class="num">${im.ids.length}</td><td class="num">${im.fresh}</td><td class="num">${im.answered}/${im.ids.length}</td><td>${distChips(im.dist)}</td></tr>`)
+        .join("")}</tbody></table>`
+    : "";
+
+  const reviewTable = data.reviews.length
+    ? `<h2 class="section-title">复习明细 <span class="section-sub">${rs.n} 道 · 得分 ${rs.got}/${rs.total}${rs.up ? ` · 升 ${rs.up}` : ""}${rs.down ? ` · 降 ${rs.down}` : ""}</span></h2>
+      <table class="data-table"><thead><tr>${multiDay ? "<th>日期</th>" : ""}<th>题号</th><th>题目</th><th class="num">得分</th><th>状态</th></tr></thead><tbody>${data.reviews
+        .map((x) => `<tr class="clickable" data-qid-row="${esc(x.q.id)}">${multiDay ? `<td>${x.date}</td>` : ""}<td><code>${esc(x.q.id)}</code></td><td>${esc(x.q.title)}</td><td class="num">${x.r.score != null ? `${x.r.score}/${x.r.total}` : "–"}</td><td>${x.from ? `${x.from} → ${x.to}` : x.q.status}</td></tr>`)
+        .join("")}</tbody></table>`
+    : "";
+
+  const learnedTable = data.learned.length
+    ? `<h2 class="section-title">新学（首次批改）</h2>
+      <table class="data-table"><thead><tr>${multiDay ? "<th>日期</th>" : ""}<th>题号</th><th>题目</th><th>结果</th></tr></thead><tbody>${data.learned
+        .map((x) => `<tr ${x.q ? `class="clickable" data-qid-row="${esc(x.id)}"` : ""}>${multiDay ? `<td>${x.date}</td>` : ""}<td><code>${esc(x.id)}</code></td><td>${esc(x.q?.title || "（题目已删除）")}</td><td>${x.to} ${STATUS_LABEL[x.to] || ""}</td></tr>`)
+        .join("")}</tbody></table>`
+    : "";
+
+  const examTable = data.exams.length
+    ? `<h2 class="section-title">项目考核</h2>
+      <table class="data-table"><thead><tr>${multiDay ? "<th>日期</th>" : ""}<th>项目</th><th>条目</th><th>考核</th><th>结果</th></tr></thead><tbody>${data.exams
+        .map((x) => `<tr>${multiDay ? `<td>${x.date}</td>` : ""}<td>${esc(x.project)}</td><td>${esc(x.item)}</td><td>${esc(x.exam.id)} ${esc(x.exam.title)}</td><td>${esc(x.exam.status)}</td></tr>`)
+        .join("")}</tbody></table>`
+    : "";
+
+  const topicHtml = tp.length
+    ? `<h2 class="section-title">涉及的知识点</h2><div class="topic-chips">${tp.map((t) => `<span class="mini-chip">${esc(t.name)} <b>${t.n}</b></span>`).join("")}</div>`
+    : "";
+
+  const empty = !data.reviews.length && !data.learned.length && !data.imports.length && !data.exams.length;
+  const loading = !state.activity ? `<div class="section-sub">正在读取活动记录…</div>` : "";
+
+  return `<div class="detail" style="max-width:1100px">
+    ${statsTabs()}
+    ${bar}
+    ${loading}
+    ${tiles}
+    ${kpCard}
+    ${heatmapHtml(counts, r, today)}
+    ${empty ? `<div class="card empty-state" style="padding:28px">${esc(r.label)} 还没有学习记录。</div>` : ""}
+    ${importTable}${reviewTable}${learnedTable}${examTable}${topicHtml}
+    <p class="section-sub" style="margin-top:24px">复习按 md 里的「- 复习：」行统计；导入面经、新增题目和首次批改由 OfferLib 在后台对比 md 的变化记录${since ? `，从 ${since} 开始` : ""}（这些在 md 里没有日期，更早的查不到）。</p>
+  </div>`;
+}
+
+async function generateKnowledgeList() {
+  if (state.kpBusy) return;
+  const { range: r, data } = summaryData();
+  const items = sum.knowledgeItems(data);
+  if (!items.length) return toast(`${r.label} 没有复习或新学的题，无法生成知识点清单`);
+  if (!state.gradeStatus?.configured) return toast("还没有配置 DeepSeek key");
+  state.kpBusy = true;
+  renderDetail();
+  try {
+    const res = await postJSON("/api/summary/points", { label: r.label, items });
+    state.kpList[kpKey(r)] = { text: res.text, model: res.model, tokens: res.tokens, ids: items.map((i) => i.id), at: Date.now() };
+    // 只留最近 30 份
+    const keys = Object.keys(state.kpList).sort((a, b) => state.kpList[b].at - state.kpList[a].at);
+    for (const k of keys.slice(30)) delete state.kpList[k];
+    store.set("kpList", state.kpList);
+  } catch (e) {
+    toast(`生成失败：${e.message}`);
+  } finally {
+    state.kpBusy = false;
+    if (state.view === "stats") renderDetail();
+  }
+}
+
+// 学习总结里的点击；处理了就返回 true
+function summaryClick(t) {
+  const tab = t.closest("[data-stats-tab]");
+  if (tab) {
+    state.statsTab = tab.dataset.statsTab;
+    store.set("statsTab", state.statsTab);
+    renderDetail();
+    return true;
+  }
+  if (state.statsTab !== "summary") return false;
+  const mode = t.closest("[data-sum-mode]");
+  if (mode) {
+    state.sumMode = mode.dataset.sumMode;
+    renderDetail();
+    return true;
+  }
+  const nav = t.closest("[data-sum-nav]");
+  if (nav) {
+    const r = sum.rangeOf(state.sumMode, state.sumDate);
+    state.sumDate = nav.dataset.sumNav === "today" ? srs.todayStr() : nav.dataset.sumNav === "prev" ? r.prev : r.next;
+    renderDetail();
+    return true;
+  }
+  const cell = t.closest("[data-hm-date]");
+  if (cell) {
+    state.sumMode = "day";
+    state.sumDate = cell.dataset.hmDate;
+    const y = $("#detailPane").scrollTop;
+    renderDetail();
+    $("#detailPane").scrollTop = y;
+    return true;
+  }
+  const post = t.closest("[data-sum-post]");
+  if (post) {
+    setView("posts");
+    select({ type: "post", index: +post.dataset.sumPost });
+    return true;
+  }
+  const act = t.closest("[data-sum-act]");
+  if (act) {
+    const a = act.dataset.sumAct;
+    if (a === "copy") {
+      const { data, ctx } = summaryData();
+      copyText(sum.summaryText(data, ctx)).then(() => toast("已复制总结文本，可以发给 Claude 生成小红书封面"));
+    } else if (a === "kp") generateKnowledgeList();
+    else if (a === "kp-copy") copyText($("#kpText")?.value || "").then(() => toast("已复制知识点清单"));
+    return true;
+  }
+  return false;
+}
+
 // 统计页：最常漏的得分点
 function weakPoints() {
   const out = [];
@@ -1683,6 +1961,7 @@ function bind() {
 
   $("#detail").addEventListener("click", (e) => {
     const t = e.target;
+    if (state.view === "stats" && summaryClick(t)) return;
     if (state.view === "cards") {
       const act = t.closest("[data-card-act]");
       if (act) {

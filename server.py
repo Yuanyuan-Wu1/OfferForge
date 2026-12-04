@@ -229,6 +229,24 @@ GRADE_SYSTEM = """你是面试复习的判分助手。用户在复习一道后�
 points 必须按得分点顺序给出全部 N 条，i 从 1 开始。"""
 
 
+KNOWLEDGE_SYSTEM = """你帮用户把一段时间里学过、复习过的面试八股题整理成「知识点清单」，用户会复制去发笔记，越省字越好。
+输入是若干道题：【所属章节】题目，以及这道题的得分点（得分点只用来帮你理解考点，不要往清单里抄答案）。
+
+输出格式（严格遵守，纯文本，不要 Markdown、不要编号、不要任何解释）：
+- 按主题分块，一块一行，块与块之间空一行；同一主题的题合并成一块，一块通常 2～8 个知识点。
+- 每块写成「块标题：知识点；知识点；知识点」，冒号和分号都用中文全角。
+- 块标题：只写本块的主题名，几个主题用中文逗号连，如「RocketMQ架构，顺序消息」「HashMap扩容，锁」，不要加「Java并发」这类章节前缀。
+- 知识点：把「问的是什么」压成一个考点短语，一般 4～15 个字，像目录条目，不是答案。
+  - 一道题通常只写 1 个知识点，题目本身包含几个明显不同的问法时最多拆 2～3 个。
+  - 只有关键结论很短（不超过 8 个字）时才放进括号，如「为什么用NameServer（无状态+相互独立）」「@Transactional失效4个原因」；不要在括号里罗列步骤和细节。
+- 去掉「请问」「是什么」「有哪些」「如何」这类虚词；英文术语保持原样。
+
+示例：
+RocketMQ架构，顺序消息：三特性/优势（异步/解耦/削峰）；核心组件；为什么用NameServer（无状态+相互独立）不用ZooKeeper（强一致）；Topic/队列/消费组关系；全局有序/分区有序；顺序消费一直失败怎么处理
+
+Spring声明式事务：@Transactional如何生效（AOP+代理）；编程式/声明式事务；@Transactional失效4个原因；传播行为（REQUIRES_NEW和NESTED）"""
+
+
 class GradeError(Exception):
     pass
 
@@ -278,31 +296,68 @@ class Grader:
             "用户的回答（语音识别或手打）：",
             answer,
         ])
+        data = self._chat(cfg, GRADE_SYSTEM, user, json_mode=True, max_tokens=8000)
+        try:
+            content = data["choices"][0]["message"]["content"]
+            result = json.loads(content[content.index("{"): content.rindex("}") + 1])
+        except (KeyError, IndexError, ValueError):
+            raise GradeError("DeepSeek 返回的内容不是预期的 JSON")
+        return self._normalize_grade(result, points, data, cfg)
+
+    def _chat(self, cfg: dict, system: str, user: str, json_mode: bool, max_tokens: int) -> dict:
+        # 注意：deepseek-flash 是推理模型，max_tokens 同时包含思考（reasoning_content）和正文，要给足
         payload = {
             "model": cfg["deepseekModel"],
-            "messages": [{"role": "system", "content": GRADE_SYSTEM}, {"role": "user", "content": user}],
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
             "temperature": 0,
-            "response_format": {"type": "json_object"},
-            "max_tokens": 1500,
+            "max_tokens": max_tokens,
         }
+        if json_mode:
+            payload["response_format"] = {"type": "json_object"}
         req = urllib.request.Request(
             cfg["deepseekBaseUrl"].rstrip("/") + "/chat/completions",
             data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
             headers={"Content-Type": "application/json", "Authorization": "Bearer " + cfg["deepseekApiKey"]},
         )
         try:
-            with urllib.request.urlopen(req, timeout=90) as r:
-                data = json.loads(r.read().decode("utf-8"))
+            with urllib.request.urlopen(req, timeout=120) as r:
+                return json.loads(r.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
             detail = e.read().decode("utf-8", "replace")[:300]
             raise GradeError(f"DeepSeek 返回 {e.code}：{detail}")
-        except (urllib.error.URLError, TimeoutError) as e:
+        except (urllib.error.URLError, TimeoutError, ValueError) as e:
             raise GradeError(f"连不上 DeepSeek：{e}")
+
+    def knowledge_list(self, body: dict) -> dict:
+        """把一段时间学过 / 复习过的题整理成简约的知识点清单（格式见 KNOWLEDGE_SYSTEM）。"""
+        cfg = self.settings()
+        if not cfg["deepseekApiKey"]:
+            raise GradeError(f"还没有配置 DeepSeek API key：在 {self.path} 里填 deepseekApiKey")
+        items = [i for i in body.get("items") or [] if isinstance(i, dict)][:120]
+        if not items:
+            raise GradeError("这段时间没有学过或复习过的题")
+        lines = []
+        for i in items:
+            lines.append(f"【{i.get('path', '')}】{i.get('title', '')}")
+            pts = [str(p) for p in i.get("points") or []]
+            if pts:
+                lines.append("  得分点：" + "｜".join(pts))
+        user = f"范围：{body.get('label', '')}，共 {len(items)} 道题。\n\n" + "\n".join(lines)
+        data = self._chat(cfg, KNOWLEDGE_SYSTEM, user[:24000], json_mode=False, max_tokens=16000)
         try:
-            content = data["choices"][0]["message"]["content"]
-            result = json.loads(content[content.index("{"): content.rindex("}") + 1])
-        except (KeyError, IndexError, ValueError):
-            raise GradeError("DeepSeek 返回的内容不是预期的 JSON")
+            choice = data["choices"][0]
+            text = (choice["message"].get("content") or "").strip()
+        except (KeyError, IndexError, AttributeError):
+            raise GradeError("DeepSeek 没有返回内容")
+        if not text:
+            why = "输出长度到了上限（推理模型的思考也算在内）" if choice.get("finish_reason") == "length" else f"finish_reason={choice.get('finish_reason')}"
+            raise GradeError(f"DeepSeek 返回了空内容：{why}，可以减少范围后重试")
+        text = re.sub(r"^```\w*\n|\n```$", "", text).strip()
+        usage = data.get("usage") or {}
+        return {"text": text, "model": data.get("model", cfg["deepseekModel"]), "tokens": usage.get("total_tokens")}
+
+    @staticmethod
+    def _normalize_grade(result: dict, points: list, data: dict, cfg: dict) -> dict:
         # 规整：补齐、校验每条得分点的判定
         by_i = {}
         for p in result.get("points") or []:
@@ -724,6 +779,119 @@ class Asr:
                 s.cancel()
 
 
+GRADED = {"✅", "🟡", "❌"}
+ALL_STATUS_RE = re.compile("✅|🟡|❌|⏳|⏸|📝")
+Q_HEAD_RE = re.compile(r"^#####\s+(\S+)\s+(.*)$")
+POST_HEAD_RE = re.compile(r"^##\s+(.*)$")
+POST_ITEM_RE = re.compile(r"^\d+\.\s+")
+POST_ID_RE = re.compile(r"\]\([^)]*#([^)\s]+)\)")
+
+
+def parse_for_activity(knowledge: str, posts: str) -> dict:
+    """只取活动日志需要的：每道题的状态和复习行数，每篇帖子引用的题号。"""
+    questions, cur = {}, None
+    for line in knowledge.replace("\r", "").split("\n"):
+        m = Q_HEAD_RE.match(line)
+        if m:
+            cur = questions.setdefault(m.group(1), {"status": "", "reviews": 0})
+            continue
+        if line.startswith("#"):
+            cur = None
+        elif cur is not None and line.startswith("- 状态："):
+            found = ALL_STATUS_RE.findall(line)
+            cur["status"] = found[-1] if found else ""
+        elif cur is not None and line.startswith("- 复习："):
+            cur["reviews"] += 1
+    post_map, title = {}, None
+    for line in posts.replace("\r", "").split("\n"):
+        m = POST_HEAD_RE.match(line)
+        if m:
+            title = m.group(1).strip()
+            post_map.setdefault(title, [])
+        elif title and POST_ITEM_RE.match(line):
+            for qid in POST_ID_RE.findall(line):
+                qid = unquote(qid)
+                if qid not in post_map[title]:
+                    post_map[title].append(qid)
+    return {"questions": questions, "posts": post_map}
+
+
+def diff_activity(prev: dict, cur: dict, date: str, at: str) -> list[dict]:
+    """两次快照之间发生了什么：新帖子、新题、首次批改（状态从未批改变成 ✅🟡❌）。"""
+    events = []
+    for title, ids in cur["posts"].items():
+        if title not in prev["posts"]:
+            events.append({"date": date, "at": at, "type": "post", "title": title, "ids": ids})
+    for qid, q in cur["questions"].items():
+        old = prev["questions"].get(qid)
+        if old is None:
+            events.append({"date": date, "at": at, "type": "question", "id": qid, "status": q["status"]})
+        was = old["status"] if old else ""
+        if q["status"] in GRADED and was not in GRADED:
+            events.append({"date": date, "at": at, "type": "graded", "id": qid, "from": was, "to": q["status"]})
+    return events
+
+
+class ActivityLog:
+    """OfferLib 自己记的活动日志（activity.json，不进 git）：md 里没有日期的事——导入了哪篇面经、新增了哪些题、
+    哪些题第一次被批改——靠定时对比两份 Markdown 的快照发现，日期取文件的修改时间。复习有日期，直接读 md，不在这里记。"""
+
+    POLL_SECONDS = 15
+
+    def __init__(self, library: Library, path: Path = ROOT / "activity.json") -> None:
+        self.library = library
+        self.path = path
+        self.lock = threading.Lock()
+        self.data = read_secrets(path) or {}
+        self.data.setdefault("events", [])
+        self.seen_version = ""
+        self.check()
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def _loop(self) -> None:
+        while True:
+            time.sleep(self.POLL_SECONDS)
+            try:
+                self.check()
+            except Exception as e:  # 后台线程不能因为一次读文件失败就退出
+                sys.stderr.write(f"[活动日志] 检查失败：{e}\n")
+
+    def check(self) -> None:
+        version = self.library.version()
+        if version == self.seen_version:
+            return
+        with self.lock:
+            try:
+                texts = {k: p.read_text(encoding="utf-8-sig") for k, p in self.library.files.items()}
+                mtime = max(p.stat().st_mtime for p in self.library.files.values())
+            except (OSError, UnicodeDecodeError):
+                return
+            cur = parse_for_activity(texts["knowledge"], texts["posts"])
+            prev = self.data.get("snapshot")
+            changed = prev != cur
+            if prev:
+                when = datetime.fromtimestamp(mtime)
+                new = diff_activity(prev, cur, when.strftime("%Y-%m-%d"), when.isoformat(timespec="seconds"))
+                self.data["events"].extend(new)
+            else:
+                self.data["since"] = datetime.now().isoformat(timespec="seconds")  # 第一次运行只记基线
+            self.data["snapshot"] = cur
+            self.seen_version = version
+            if changed or not prev:
+                self._save()
+
+    def _save(self) -> None:
+        fd, tmp = tempfile.mkstemp(dir=str(self.path.parent), prefix=".activity-", suffix=".json")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(self.data, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, self.path)
+
+    def payload(self) -> dict:
+        self.check()
+        with self.lock:
+            return {"since": self.data.get("since", ""), "events": list(self.data["events"])}
+
+
 PROJECTS_PATH = ROOT / "projects.json"
 ASSET_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".html"}
 ASSET_SKIP_DIRS = {"walkthrough", "node_modules", ".git"}
@@ -782,7 +950,7 @@ class Projects:
         return target
 
 
-def make_handler(library: Library, projects: Projects, writer: ReviewWriter, grader: Grader, asr: Asr):
+def make_handler(library: Library, projects: Projects, writer: ReviewWriter, grader: Grader, asr: Asr, activity: ActivityLog):
     class Handler(BaseHTTPRequestHandler):
         server_version = "OfferLib/1.0"
 
@@ -810,7 +978,7 @@ def make_handler(library: Library, projects: Projects, writer: ReviewWriter, gra
 
         def do_POST(self) -> None:  # noqa: N802
             path = urlparse(self.path).path
-            actions = {"/api/review": writer.append, "/api/review/undo": writer.undo, "/api/grade": None}
+            actions = {"/api/review": writer.append, "/api/review/undo": writer.undo, "/api/grade": None, "/api/summary/points": None}
             if path not in actions and not path.startswith("/api/asr/"):
                 return self.send_error(HTTPStatus.NOT_FOUND)
             # 防止其他网页跨站写入：要求自定义请求头（跨站请求会先被预检拦下），并核对 Origin
@@ -822,9 +990,11 @@ def make_handler(library: Library, projects: Projects, writer: ReviewWriter, gra
                 return self.handle_asr(path, {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items()})
             try:
                 length = int(self.headers.get("Content-Length", "0"))
-                body = json.loads(self.rfile.read(min(length, 64 * 1024)).decode("utf-8"))
+                body = json.loads(self.rfile.read(min(length, 1024 * 1024)).decode("utf-8"))
                 if path == "/api/grade":
                     return self.send_json(grader.grade(body))
+                if path == "/api/summary/points":
+                    return self.send_json(grader.knowledge_list(body))
                 actions[path](body)
             except GradeError as e:
                 return self.send_json_status(HTTPStatus.BAD_GATEWAY, {"error": str(e)})
@@ -866,6 +1036,8 @@ def make_handler(library: Library, projects: Projects, writer: ReviewWriter, gra
                 return self.send_json(library.snapshot())
             if path == "/api/grade/status":
                 return self.send_json(grader.status())
+            if path == "/api/activity":
+                return self.send_json(activity.payload())
             if path == "/api/asr/status":
                 return self.send_json(asr.status())
             if path == "/api/health":
@@ -938,7 +1110,7 @@ def main() -> None:
     # Windows 上 SO_REUSEADDR 允许多个进程绑定同一端口，关掉它，重复启动时直接报错
     ThreadingHTTPServer.allow_reuse_address = sys.platform != "win32"
     try:
-        server = ThreadingHTTPServer(("127.0.0.1", int(config["port"])), make_handler(library, projects, ReviewWriter(library), grader, Asr(grader.path)))
+        server = ThreadingHTTPServer(("127.0.0.1", int(config["port"])), make_handler(library, projects, ReviewWriter(library), grader, Asr(grader.path), ActivityLog(library)))
     except OSError as e:
         print(f"[错误] 端口 {config['port']} 已被占用（OfferLib 可能已在运行）：{e}")
         sys.exit(1)
