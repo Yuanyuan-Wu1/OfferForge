@@ -36,18 +36,20 @@ python server.py --open
 - 勾选 **自动**：文件一保存就自动刷新。
 - 刷新后右下角会提示变化：新增帖子 / 新增题目 / 状态变化 / 新增复习记录。
 
-## 导入面经（测试版：只抓取）
+## 导入面经（测试版）
 
-左侧 **导入面经**：粘贴小红书 / 牛客帖子链接 → **抓取**。服务端会：
+左侧 **导入面经**：粘贴小红书 / 牛客帖子链接 → **导入**。全程用的是本机 Claude Code 登录的 **Claude 订阅**，不走 API：
 
-1. 检查浏览器（默认 **Edge**，`config.json` 的 `browser` 可改成 `chrome`），没开就用默认用户配置最小化启动（带你的登录状态和 Claude in Chrome 扩展）；
-2. 后台调用 `claude -p --chrome`，让 Claude 在你的浏览器里打开帖子，读出正文、发布时间和图片地址；
-3. 下载图片到 `runtime/imports/<帖子ID>/`（不进 git），页面展示正文和图片。
+1. **查重**：URL 里的帖子 ID 已经在「0. 面经来源」表里，直接结束。
+2. **抓取**：检查浏览器（默认 **Edge**，`config.json` 的 `browser` 可改成 `chrome`），没开就用默认用户配置最小化启动；`claude -p --chrome`（`claudeModel`，默认 `sonnet`）在你的浏览器里读出正文、发布日期和图片地址，图片下载到 `runtime/imports/<帖子ID>/`。
+3. **分析写入**：先把两份 Markdown 备份到 `runtime/backups/<任务ID>/`，再在 `agent/` 目录下调用 `claude -p`（`claudeAnalyzeModel`，默认 `opus`），按 [agent/CLAUDE.md](agent/CLAUDE.md) 的规则逐张识图、拆题、和已有题去重合并（合并的题只加来源和出现次数），**新题直接写好得分点和答案，状态记 ❌**（手撕题 📝），同时更新按帖子文档。Claude 只能读、改笔记目录，不能跑命令、不能联网。
+4. **校验**：新题号在两份文件里都存在、锚点和标题一致、字段顺序正确、CRLF 换行没变；页面列出新增 / 合并的题（可点开）、略去的内容和需要你确认的疑似重复。
+5. **撤销**：导入后两份文件没再被改过（比如卡片复习写入），点 **撤销这次导入** 就恢复备份。
 
-- 用的是本机 Claude Code 登录的 **Claude 订阅（Pro）**，不走 API。子进程会去掉 `ANTHROPIC_*` 环境变量，并用 `--setting-sources project,local` 跳过 `~/.claude/settings.json`（那里的 `env` 可能把模型指向别的接口）。
+- 一篇四五张图的面经，导入大约 3～4 分钟。
+- 子进程会去掉 `ANTHROPIC_*` 环境变量，并用 `--setting-sources project,local` 跳过 `~/.claude/settings.json`（那里的 `env` 可能把模型指向别的接口）。
 - 首次使用先在终端登录一次订阅账号：`claude auth login`；在 Edge 里从 Chrome 应用商店安装 Claude in Chrome 扩展，登录同一个账号；只在一个浏览器里装，免得 Claude 连错。
-- 模型在 `config.json` 的 `claudeModel` 里改（默认 `sonnet`）。
-- 分析、去重合并、批改还没接入，规则草稿在 `agent/CLAUDE.md`。
+- 改了 `server.py` / `claude_import.py` 要重启后台服务（「停止 OfferLib」再打开）；页面上会提示。
 
 ## 卡片复习
 

@@ -601,7 +601,7 @@ function renderDetail() {
   if (state.view === "import") {
     el.classList.remove("recite");
     // 题库自动刷新也会走到这里：导入页已经渲染过就不重建，免得打断输入
-    if (!el.querySelector(".imp")) imp.render(el, { postJSON, toast, isActive: () => state.view === "import" });
+    if (!el.querySelector(".imp")) imp.render(el, { postJSON, toast, isActive: () => state.view === "import", reload: () => load({ silent: true }) });
     return;
   }
   if (state.view === "project") {

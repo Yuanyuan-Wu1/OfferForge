@@ -10,7 +10,8 @@
 其余内容一个字节都不改（保留 BOM 和 CRLF 换行）。
 /api/grade 把卡片上的回答转给 DeepSeek 判分；/api/asr/* 把录音转给阿里云百炼 fun-asr-realtime 识别
 （密钥都放在 secrets.json，不进 git）。
-/api/import/* 导入面经（测试版）：自动打开浏览器（默认 Edge），调用本机 claude -p --chrome 抓帖子正文和图片（见 claude_import.py）。
+/api/import/* 导入面经：自动打开浏览器（默认 Edge）用本机 claude -p --chrome 抓帖子，再调用 claude -p（规则见 agent/CLAUDE.md）
+分析、去重合并、写答案并写入两份 Markdown；导入前自动备份，可撤销（见 claude_import.py）。
 """
 
 from __future__ import annotations
@@ -981,7 +982,7 @@ def make_handler(library: Library, projects: Projects, writer: ReviewWriter, gra
 
         def do_POST(self) -> None:  # noqa: N802
             path = urlparse(self.path).path
-            actions = {"/api/review": writer.append, "/api/review/undo": writer.undo, "/api/grade": None, "/api/summary/points": None, "/api/import/start": None}
+            actions = {"/api/review": writer.append, "/api/review/undo": writer.undo, "/api/grade": None, "/api/summary/points": None, "/api/import/start": None, "/api/import/undo": None}
             if path not in actions and not path.startswith("/api/asr/"):
                 return self.send_error(HTTPStatus.NOT_FOUND)
             # 防止其他网页跨站写入：要求自定义请求头（跨站请求会先被预检拦下），并核对 Origin
@@ -1000,6 +1001,8 @@ def make_handler(library: Library, projects: Projects, writer: ReviewWriter, gra
                     return self.send_json(grader.knowledge_list(body))
                 if path == "/api/import/start":
                     return self.send_json(importer.start(str(body.get("url") or "")))
+                if path == "/api/import/undo":
+                    return self.send_json(importer.undo(str(body.get("id") or "")))
                 actions[path](body)
             except GradeError as e:
                 return self.send_json_status(HTTPStatus.BAD_GATEWAY, {"error": str(e)})
@@ -1129,7 +1132,7 @@ def main() -> None:
     # Windows 上 SO_REUSEADDR 允许多个进程绑定同一端口，关掉它，重复启动时直接报错
     ThreadingHTTPServer.allow_reuse_address = sys.platform != "win32"
     try:
-        server = ThreadingHTTPServer(("127.0.0.1", int(config["port"])), make_handler(library, projects, ReviewWriter(library), grader, Asr(grader.path), ActivityLog(library), Importer(config.get("claudeModel", "sonnet"), config.get("browser", "edge"))))
+        server = ThreadingHTTPServer(("127.0.0.1", int(config["port"])), make_handler(library, projects, ReviewWriter(library), grader, Asr(grader.path), ActivityLog(library), Importer(library, config.get("claudeModel", "sonnet"), config.get("claudeAnalyzeModel", "opus"), config.get("browser", "edge"))))
     except OSError as e:
         print(f"[错误] 端口 {config['port']} 已被占用（OfferLib 可能已在运行）：{e}")
         sys.exit(1)

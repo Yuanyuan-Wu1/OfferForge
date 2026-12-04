@@ -1,16 +1,23 @@
-"""导入面经 · 第一步：抓帖子。
+"""导入面经：抓帖子 → Claude 分析、去重合并、写答案 → 写入两份 Markdown。
 
-流程：确保浏览器在运行（默认 Edge，config.json 的 browser 可改成 chrome；没开就用默认用户配置最小化启动）
-→ 后台调用 `claude -p --chrome`，让 Claude 通过 Claude in Chrome 扩展在你自己的浏览器里打开帖子、读出正文和图片地址 →
-Python 下载图片到 runtime/imports/<帖子ID>/，页面展示正文和图片。
+1. 查重：URL 里的帖子 ID 已经在「0. 面经来源」表里，直接结束，不花额度。
+2. 抓取：确保浏览器在运行（默认 Edge，config.json 的 browser 可改成 chrome；没开就用默认用户配置最小化启动）
+   → `claude -p --chrome`（claudeModel，默认 sonnet）在你自己的浏览器里读出正文、发布时间和图片地址
+   → Python 下载图片到 runtime/imports/<帖子ID>/。
+3. 分析写入：备份两份 Markdown 到 runtime/backups/<任务ID>/，生成题库索引，
+   在 agent/ 目录下调用 `claude -p`（claudeAnalyzeModel，默认 opus；规则在 agent/CLAUDE.md），
+   识图、拆题、合并去重、新题直接写得分点和答案（状态 ❌），用 Edit 改两份 Markdown。
+4. 校验：新题号在两份文件里都存在、锚点和标题一致、答案是最后一个字段。
+5. 撤销：导入后文件没再被改过，就能一键恢复备份。
 
-Claude 用的是本机 Claude Code 登录的 Claude 订阅（Pro）：
+Claude 用的是本机 Claude Code 登录的 Claude 订阅（Pro），不走 API：
 - 子进程去掉所有 ANTHROPIC_* / CLAUDE* 环境变量；
 - `--setting-sources project,local` 不加载 ~/.claude/settings.json（那里的 env 可能把模型指到别的接口）。
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -25,8 +32,11 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parent
-RUNTIME_DIR = ROOT / "runtime"  # Claude 子进程的工作目录（没有 CLAUDE.md），以及下载的图片
+AGENT_DIR = ROOT / "agent"  # 分析写入的工作目录：CLAUDE.md 在这里
+RUNTIME_DIR = ROOT / "runtime"  # 抓取的工作目录（没有 CLAUDE.md），以及图片、备份、任务记录
 IMPORTS_DIR = RUNTIME_DIR / "imports"
+BACKUP_DIR = RUNTIME_DIR / "backups"
+JOBS_DIR = RUNTIME_DIR / "jobs"
 CST = timezone(timedelta(hours=8))
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
 
@@ -45,7 +55,7 @@ XHS_JS = (
     "images:(n.imageList||[]).map(i=>i.urlDefault||i.url)})))"
 )
 
-PROMPT = """你是 OfferLib 的抓取助手，只负责把一篇面经帖子的正文和图片地址取出来，不分析内容。
+FETCH_PROMPT = """你是 OfferLib 的抓取助手，只负责把一篇面经帖子的正文和图片地址取出来，不分析内容。
 
 帖子链接：{url}
 
@@ -64,6 +74,41 @@ PROMPT = """你是 OfferLib 的抓取助手，只负责把一篇面经帖子的�
 {{"ok": true, "platform": "小红书", "postId": "帖子ID", "title": "标题", "desc": "正文原文", "time": "发布时间（毫秒时间戳或页面上的日期文字）", "images": ["图片地址", "..."]}}
 ```
 正文和图片地址必须原样照抄，不要删改、不要总结。"""
+
+ANALYZE_PROMPT = """【导入】
+
+严格按 CLAUDE.md 的「导入面经」规则执行（§1 边界、§2 格式契约、§3 导入、§4.4～§4.6 得分点 / 项目 / 答案、§5 最终回复）。
+本次要求：新题直接写好得分点和答案，状态一律 ❌（手撕题 📝，不写答案）。
+
+## 文件
+- 按知识点文档：{knowledge}（共 {k_lines} 行）
+- 按帖子文档：{posts}（共 {p_lines} 行）
+- 项目卡：{cards}
+
+## 帖子
+- 链接：{url}
+- 帖子 ID：{pid}
+- 平台：{platform}
+- 发布日期：{date}
+- 标题：{title}
+- 正文：
+<<<
+{desc}
+>>>
+- 图片（共 {n_images} 张，按帖子顺序，每张都要用 Read 打开）：
+{images}
+
+## 按知识点文档索引
+行号 L 是改动前的位置。题目行格式：`L行号 题号 [状态 出现次数] 题干 ／ 原问法`。
+{index}
+
+各模块当前最大题号（新题号 = 最大题号 + 1）：{maxids}
+
+## 按帖子文档索引
+{posts_index}
+"""
+
+FIELD_ORDER = ["来源", "原问法", "状态", "项目", "复习", "得分点", "答案"]
 
 
 class ImportError_(Exception):
@@ -137,20 +182,127 @@ def extract_json(text: str) -> dict:
         raise ImportError_("Claude 没有返回可解析的结果") from None
 
 
-class Importer:
-    """同一时间只跑一个任务；任务状态存在内存里，前端轮询。"""
+def sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
-    def __init__(self, model: str = "sonnet", browser: str = "edge", timeout: int = 300) -> None:
+
+# ---------- 题库索引与校验（只读解析，规则同 web/parser.js） ----------
+
+def knowledge_index(text: str) -> tuple[str, dict]:
+    """按文档顺序列出章节标题和题目（带行号），并统计各模块最大题号。"""
+    lines = text.splitlines()
+    out: list[str] = []
+    maxids: dict[str, int] = {}
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        n = i + 1
+        m = re.match(r"^(#{2,4}) (.+)$", line)
+        if m:
+            out.append(f"L{n} {m.group(1)} {m.group(2).strip()}")
+        elif line.strip() == "（暂无）":
+            out.append(f"L{n} （暂无）")
+        elif re.match(r"^\| \d{4}-\d{2}-\d{2} \|", line):
+            out.append(f"L{n} 来源表：{line.strip()[:80]}")
+        else:
+            h = re.match(r"^##### (真题-(\S+?)-(\d+)) (.*)$", line)
+            if h:
+                qid, mod, num, title = h.group(1), h.group(2), int(h.group(3)), h.group(4).strip()
+                maxids[mod] = max(maxids.get(mod, 0), num)
+                status, freq, ask = "", "", ""
+                j = i + 1
+                while j < len(lines) and not lines[j].startswith("#") and not lines[j].startswith("<a id="):
+                    f = re.match(r"^- (来源|原问法|状态)：\s?(.*)$", lines[j])
+                    if f:
+                        if f.group(1) == "状态":
+                            status = f.group(2).strip()
+                        elif f.group(1) == "来源":
+                            fm = re.search(r"出现\s*(\d+)\s*次", f.group(2))
+                            freq = f"出现{fm.group(1)}" if fm else ""
+                        else:
+                            ask = f.group(2).strip()
+                    if lines[j].startswith("- 答案："):
+                        break
+                    j += 1
+                out.append(f"L{n} {qid} [{status} {freq}] {title}" + (f" ／ {ask[:120]}" if ask else ""))
+        i += 1
+    return "\n".join(out), maxids
+
+
+def posts_index(text: str) -> str:
+    lines = text.splitlines()
+    out = [f"L{i + 1} {l}" for i, l in enumerate(lines) if re.match(r"^## \d{4}-\d{2}-\d{2} ", l)]
+    out.append(f"（文件共 {len(lines)} 行，最后一行：{lines[-1][:60] if lines else ''}）")
+    return "\n".join(out)
+
+
+def question_blocks(text: str) -> dict[str, dict]:
+    lines = text.splitlines()
+    blocks: dict[str, dict] = {}
+    for i, line in enumerate(lines):
+        h = re.match(r"^##### (真题-\S+) ", line)
+        if not h:
+            continue
+        qid = h.group(1)
+        anchor_ok = i > 0 and lines[i - 1].strip() == f'<a id="{qid}"></a>'
+        fields = []
+        j = i + 1
+        while j < len(lines) and not re.match(r"^(#{1,5} |<a id=)", lines[j]):
+            f = re.match(r"^- (来源|原问法|状态|项目|复习|得分点(?:（\d+）)?|答案)：", lines[j])
+            if f:
+                fields.append(re.sub(r"（\d+）", "", f.group(1)))
+            j += 1
+        blocks[qid] = {"anchor": anchor_ok, "fields": fields, "dup": qid in blocks}
+    return blocks
+
+
+def verify(knowledge: str, posts: str, added: list[str]) -> list[str]:
+    problems = []
+    blocks = question_blocks(knowledge)
+    refs = set(re.findall(r"\]\(真题-按知识点\.md#(真题-[^)\s]+)\)", posts))
+    for qid in added:
+        b = blocks.get(qid)
+        if not b:
+            problems.append(f"{qid}：按知识点文档里找不到")
+            continue
+        if not b["anchor"]:
+            problems.append(f"{qid}：标题上一行不是对应的锚点")
+        if b["dup"]:
+            problems.append(f"{qid}：题号重复")
+        order = [FIELD_ORDER.index(f) for f in b["fields"]]
+        if order != sorted(order):
+            problems.append(f"{qid}：字段顺序不对（{'→'.join(b['fields'])}）")
+        if "状态" not in b["fields"]:
+            problems.append(f"{qid}：缺少状态行")
+        if qid not in refs:
+            problems.append(f"{qid}：按帖子文档没有引用它")
+    for qid in sorted(refs - set(blocks)):
+        problems.append(f"按帖子文档引用了不存在的 {qid}")
+    return problems
+
+
+# ---------- 任务 ----------
+
+class Importer:
+    """同一时间只跑一个任务；任务状态存在内存里并落盘到 runtime/jobs/，前端轮询。"""
+
+    def __init__(self, library, model: str = "sonnet", analyze_model: str = "opus", browser: str = "edge") -> None:
+        self.library = library  # server.Library：files["knowledge"] / files["posts"] / notes_dir
         self.model = model
+        self.analyze_model = analyze_model
         self.browser = browser if browser in BROWSERS else "edge"
         self.bname = BROWSERS[self.browser]["name"]
-        self.timeout = timeout
         self.jobs: dict[str, dict] = {}
         self.lock = threading.Lock()
         self.current: str | None = None
 
+    # ----- 对外接口 -----
+
     def status(self) -> dict:
-        return {"claude": bool(find_claude()), "browser": self.bname, "browserFound": bool(find_browser(self.browser)), "busy": self.current is not None}
+        return {
+            "claude": bool(find_claude()), "browser": self.bname, "browserFound": bool(find_browser(self.browser)),
+            "busy": self.current is not None, "model": self.model, "analyzeModel": self.analyze_model,
+        }
 
     def start(self, url: str) -> dict:
         url = url.strip()
@@ -159,18 +311,42 @@ class Importer:
         with self.lock:
             if self.current:
                 raise ImportError_("上一个导入还没结束")
-            jid = uuid.uuid4().hex[:12]
+            jid = datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]  # 本机时间，和备份目录对得上
             self.current = jid
-            self.jobs[jid] = {"id": jid, "url": url, "state": "running", "steps": [], "result": None, "error": None,
-                              "started": time.time(), "rate": None}
+            self.jobs[jid] = {"id": jid, "url": url, "state": "running", "stage": "check", "steps": [], "post": None,
+                              "result": None, "checks": [], "error": None, "started": time.time(), "rate": None,
+                              "usage": None, "undo": None}
         threading.Thread(target=self._run, args=(jid,), daemon=True).start()
         return {"id": jid}
 
     def get(self, jid: str) -> dict:
-        job = self.jobs.get(jid)
+        job = self.jobs.get(jid) or self._load(jid)
         if not job:
-            raise ImportError_("任务不存在（服务可能重启过）")
-        return {**job, "elapsed": round(time.time() - job["started"], 1)}
+            raise ImportError_("任务不存在")
+        end = job.get("ended") or time.time()
+        return {**job, "elapsed": round(end - job["started"], 1)}
+
+    def undo(self, jid: str) -> dict:
+        job = self.jobs.get(jid) or self._load(jid)
+        if not job or not job.get("undo"):
+            raise ImportError_("这次导入没有可撤销的备份")
+        if job["undo"].get("done"):
+            raise ImportError_("已经撤销过了")
+        files = self._files()
+        for key, info in job["undo"]["files"].items():
+            if sha(files[key]) != info["after"]:
+                raise ImportError_(f"{files[key].name} 在导入之后又被改过（比如卡片复习写入），不能自动撤销。备份在 {info['backup']}")
+        for key, info in job["undo"]["files"].items():
+            shutil.copyfile(info["backup"], files[key])
+        job["undo"]["done"] = True
+        self._step(jid, "已撤销：两份 Markdown 恢复到导入前")
+        self._save(jid)
+        return {"ok": True}
+
+    # ----- 流程 -----
+
+    def _files(self) -> dict[str, Path]:
+        return {"knowledge": self.library.files["knowledge"], "posts": self.library.files["posts"]}
 
     def _step(self, jid: str, text: str) -> None:
         self.jobs[jid]["steps"].append({"t": round(time.time() - self.jobs[jid]["started"], 1), "text": text})
@@ -178,18 +354,12 @@ class Importer:
     def _run(self, jid: str) -> None:
         job = self.jobs[jid]
         try:
-            self._ensure_browser(jid)
-            data = self._ask_claude(jid, job["url"])
-            if data.get("error") == "no_browser":
-                self._step(jid, f"Claude 没连上 {self.bname} 里的扩展，5 秒后重试一次")
-                time.sleep(5)
-                data = self._ask_claude(jid, job["url"])
-            if not data.get("ok"):
-                err = data.get("error") or "抓取失败"
-                if err == "no_browser":
-                    err = f"Claude 连不上 {self.bname}：确认 {self.bname} 已装好 Claude in Chrome 扩展，并登录了同一个 Claude 账号"
-                raise ImportError_(err)
-            job["result"] = self._finish(jid, job["url"], data)
+            self._check_duplicate(jid, job["url"])
+            job["stage"] = "fetch"
+            job["post"] = self._fetch(jid, job["url"])
+            self._check_duplicate(jid, job["url"], job["post"]["postId"])
+            job["stage"] = "analyze"
+            self._analyze(jid)
             job["state"] = "done"
             self._step(jid, "完成")
         except ImportError_ as e:
@@ -199,7 +369,39 @@ class Importer:
             job["state"], job["error"] = "error", f"{type(e).__name__}: {e}"
             self._step(jid, f"出错：{e}")
         finally:
+            job["ended"] = time.time()
             self.current = None
+            self._save(jid)
+
+    def _check_duplicate(self, jid: str, url: str, pid: str | None = None) -> None:
+        pid = pid or post_id(url)
+        text = self._files()["knowledge"].read_text(encoding="utf-8")
+        table = [l for l in text.splitlines() if re.match(r"^\| \d{4}-\d{2}-\d{2} \|", l)]
+        hit = next((l for l in table if pid in l), None)
+        if hit:
+            self.jobs[jid]["duplicate"] = True
+            raise ImportError_(f"重复帖：这篇已经导入过了（{hit.split('|')[1].strip()} {hit.split('|')[2].strip()}）")
+        if not pid.startswith(("http", "_")):
+            self._step(jid, f"查重：帖子 {pid} 没导入过")
+
+    # 抓取
+
+    def _fetch(self, jid: str, url: str) -> dict:
+        self._ensure_browser(jid)
+        args = ["--chrome", "--model", self.model, "--allowedTools", "mcp__claude-in-chrome", "--max-turns", "20"]
+        prompt = FETCH_PROMPT.format(url=url, xhs_js=XHS_JS)
+        self._step(jid, f"调用 Claude（{self.model}）在 {self.bname} 里打开帖子")
+        data = extract_json(self._claude(jid, args, prompt, RUNTIME_DIR, 300))
+        if data.get("error") == "no_browser":
+            self._step(jid, f"Claude 没连上 {self.bname} 里的扩展，5 秒后重试一次")
+            time.sleep(5)
+            data = extract_json(self._claude(jid, args, prompt, RUNTIME_DIR, 300))
+        if not data.get("ok"):
+            err = data.get("error") or "抓取失败"
+            if err == "no_browser":
+                err = f"Claude 连不上 {self.bname}：确认 {self.bname} 已装好 Claude in Chrome 扩展，并登录了同一个 Claude 账号"
+            raise ImportError_(err)
+        return self._save_post(jid, url, data)
 
     def _ensure_browser(self, jid: str) -> None:
         name = self.bname
@@ -215,61 +417,7 @@ class Importer:
         time.sleep(6)  # 等扩展的后台脚本起来
         self._step(jid, f"{name} 已启动")
 
-    def _ask_claude(self, jid: str, url: str) -> dict:
-        claude = find_claude()
-        if not claude:
-            raise ImportError_("没找到 claude 命令行（Claude Code）")
-        RUNTIME_DIR.mkdir(exist_ok=True)
-        cmd = [str(claude), "-p", "--chrome", "--setting-sources", "project,local", "--model", self.model,
-               "--allowedTools", "mcp__claude-in-chrome", "--output-format", "stream-json", "--verbose", "--max-turns", "20"]
-        self._step(jid, f"调用 Claude（{self.model}）打开帖子")
-        proc = subprocess.Popen(cmd, cwd=RUNTIME_DIR, env=clean_env(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW)
-        prompt = PROMPT.format(url=url, xhs_js=XHS_JS)
-        proc.stdin.write(prompt.encode("utf-8"))
-        proc.stdin.close()
-        timer = threading.Timer(self.timeout, proc.kill)
-        timer.start()
-        final = None
-        try:
-            for raw in proc.stdout:
-                try:
-                    ev = json.loads(raw.decode("utf-8", "replace"))
-                except json.JSONDecodeError:
-                    continue
-                final = self._on_event(jid, ev) or final
-            proc.wait()
-        finally:
-            timer.cancel()
-        if final is None:
-            err = proc.stderr.read().decode("utf-8", "replace").strip()[-300:]
-            raise ImportError_(f"Claude 没有正常结束（{'超时' if proc.returncode else err or '无输出'}）")
-        if final.get("is_error"):
-            msg = str(final.get("result") or "")
-            if "login" in msg.lower():
-                msg = "Claude Code 没有登录 Claude 订阅账号：在终端运行 claude auth login"
-            raise ImportError_(msg or "Claude 返回错误")
-        return extract_json(str(final.get("result") or ""))
-
-    def _on_event(self, jid: str, ev: dict) -> dict | None:
-        t = ev.get("type")
-        if t == "system" and ev.get("subtype") == "init":
-            n = len([x for x in ev.get("tools", []) if "claude-in-chrome" in x])
-            self._step(jid, f"Claude 已启动（模型 {ev.get('model')}，浏览器工具 {n} 个）")
-        elif t == "assistant":
-            for c in ev.get("message", {}).get("content", []):
-                if c.get("type") == "tool_use":
-                    name = c["name"].split("__")[-1]
-                    detail = c.get("input", {}).get("url") or c.get("input", {}).get("action") or ""
-                    self._step(jid, f"Claude 调用 {name} {detail}".strip())
-        elif t == "rate_limit_event":
-            self.jobs[jid]["rate"] = ev.get("rate_limit_info")
-        elif t == "result":
-            self._step(jid, f"Claude 结束：{ev.get('num_turns')} 轮，{round((ev.get('duration_ms') or 0) / 1000)} 秒")
-            return ev
-        return None
-
-    def _finish(self, jid: str, url: str, data: dict) -> dict:
+    def _save_post(self, jid: str, url: str, data: dict) -> dict:
         pid = str(data.get("postId") or post_id(url))
         pid = re.sub(r"[^0-9A-Za-z_-]+", "_", pid)[:64] or post_id(url)
         folder = IMPORTS_DIR / pid
@@ -286,20 +434,162 @@ class Importer:
                 ext = ".png" if "png" in ctype else ".webp" if "webp" in ctype else ".gif" if "gif" in ctype else ".jpg"
                 name = f"{i:02d}{ext}"
                 (folder / name).write_bytes(body)
-                saved.append({"src": f"/api/import/asset?post={pid}&name={name}", "remote": u, "bytes": len(body)})
+                saved.append({"src": f"/api/import/asset?post={pid}&name={name}", "path": str(folder / name), "remote": u, "bytes": len(body)})
             except Exception as e:  # noqa: BLE001
                 saved.append({"src": u, "remote": u, "error": str(e)})
-        result = {
-            "postId": pid,
-            "platform": data.get("platform") or "",
-            "title": data.get("title") or "",
-            "desc": data.get("desc") or "",
-            "date": to_date(data.get("time")),
-            "url": url,
-            "images": saved,
+        post = {
+            "postId": pid, "platform": data.get("platform") or "", "title": data.get("title") or "",
+            "desc": data.get("desc") or "", "date": to_date(data.get("time")), "url": url, "images": saved,
         }
-        (folder / "post.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
-        return result
+        (folder / "post.json").write_text(json.dumps(post, ensure_ascii=False, indent=2), encoding="utf-8")
+        return post
+
+    # 分析写入
+
+    def _analyze(self, jid: str) -> None:
+        job = self.jobs[jid]
+        post = job["post"]
+        if not post["desc"].strip() and not any(not i.get("error") for i in post["images"]):
+            raise ImportError_("正文为空，图片也没下载成功，没有可分析的内容")
+        if not post["date"]:
+            raise ImportError_("没取到帖子发布日期")
+        files = self._files()
+        backup = BACKUP_DIR / jid
+        backup.mkdir(parents=True, exist_ok=True)
+        before = {}
+        for key, path in files.items():
+            shutil.copyfile(path, backup / path.name)
+            before[key] = sha(path)
+        self._step(jid, f"已备份两份 Markdown 到 runtime/backups/{jid}/")
+
+        knowledge = files["knowledge"].read_text(encoding="utf-8")
+        posts = files["posts"].read_text(encoding="utf-8")
+        index, maxids = knowledge_index(knowledge)
+        notes = self.library.notes_dir
+        cards = "、".join(str(p) for p in sorted((notes / "项目卡").glob("*.md"))) or "（没有）"
+        images = [i for i in post["images"] if not i.get("error")]
+        prompt = ANALYZE_PROMPT.format(
+            knowledge=files["knowledge"], posts=files["posts"], cards=cards,
+            k_lines=len(knowledge.splitlines()), p_lines=len(posts.splitlines()),
+            url=post["url"], pid=post["postId"], platform=post["platform"], date=post["date"], title=post["title"],
+            desc=post["desc"].strip() or "（正文为空，题目在图片里）", n_images=len(images),
+            images="\n".join(f"{k}. {i['path']}" for k, i in enumerate(images, 1)) or "（无）",
+            index=index, maxids="、".join(f"{m}-{n:02d}" for m, n in sorted(maxids.items())), posts_index=posts_index(posts),
+        )
+        (backup / "prompt.md").write_text(prompt, encoding="utf-8")
+        args = [
+            "--model", self.analyze_model, "--max-turns", "150",
+            "--allowedTools", "Read,Edit,MultiEdit,Grep,Glob",
+            "--disallowedTools", "Bash,Write,NotebookEdit,WebFetch,WebSearch,Task,Agent",
+            "--add-dir", str(notes), "--add-dir", str(IMPORTS_DIR / post["postId"]),
+        ]
+        self._step(jid, f"调用 Claude（{self.analyze_model}）识图、拆题、去重合并、写答案（通常要几分钟）")
+        try:
+            text = self._claude(jid, args, prompt, AGENT_DIR, 2400)
+        finally:
+            changed = {k: sha(p) != before[k] for k, p in files.items()}
+            if any(changed.values()):
+                job["undo"] = {"files": {k: {"backup": str(backup / p.name), "after": sha(p)} for k, p in files.items()}}
+        (backup / "result.txt").write_text(text, encoding="utf-8")
+        result = extract_json(text)
+        job["result"] = result
+        if result.get("duplicate"):
+            raise ImportError_("Claude 判断这是重复帖，没有改动文件")
+        if not result.get("ok", True):
+            raise ImportError_(result.get("error") or "Claude 没有完成导入")
+        added = [a["id"] for a in result.get("added") or [] if isinstance(a, dict) and a.get("id")]
+        knowledge2 = files["knowledge"].read_text(encoding="utf-8")
+        posts2 = files["posts"].read_text(encoding="utf-8")
+        if post["postId"] not in knowledge2:
+            job["checks"].append("来源表里没有这篇帖子的 ID")
+        job["checks"] += verify(knowledge2, posts2, added)
+        crlf = all(b"\r\n" in p.read_bytes()[:4000] and b"\n" not in p.read_bytes().replace(b"\r\n", b"") for p in files.values())
+        if not crlf:
+            job["checks"].append("换行符被改了（应为 CRLF）")
+        self._step(jid, f"校验：新增 {len(added)} 题，合并 {len(result.get('merged') or [])} 题，"
+                        + (f"发现 {len(job['checks'])} 个问题" if job["checks"] else "格式检查通过"))
+        if job["undo"]:
+            job["undo"]["files"] = {k: {"backup": str(backup / p.name), "after": sha(p)} for k, p in files.items()}
+
+    # ----- 调用 claude -p -----
+
+    def _claude(self, jid: str, args: list[str], prompt: str, cwd: Path, timeout: int) -> str:
+        claude = find_claude()
+        if not claude:
+            raise ImportError_("没找到 claude 命令行（Claude Code）")
+        cwd.mkdir(parents=True, exist_ok=True)
+        cmd = [str(claude), "-p", "--setting-sources", "project,local", "--output-format", "stream-json", "--verbose", *args]
+        proc = subprocess.Popen(cmd, cwd=cwd, env=clean_env(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW)
+        proc.stdin.write(prompt.encode("utf-8"))
+        proc.stdin.close()
+        killed = threading.Event()
+
+        def kill() -> None:
+            killed.set()
+            proc.kill()
+
+        timer = threading.Timer(timeout, kill)
+        timer.start()
+        final = None
+        try:
+            for raw in proc.stdout:
+                try:
+                    ev = json.loads(raw.decode("utf-8", "replace"))
+                except json.JSONDecodeError:
+                    continue
+                final = self._on_event(jid, ev) or final
+            proc.wait()
+        finally:
+            timer.cancel()
+        if final is None:
+            err = proc.stderr.read().decode("utf-8", "replace").strip()[-300:]
+            raise ImportError_(f"Claude 没有正常结束（{'超时' if killed.is_set() else err or '无输出'}）")
+        if final.get("is_error") or final.get("subtype") not in (None, "success"):
+            msg = str(final.get("result") or final.get("subtype") or "")
+            if "login" in msg.lower():
+                msg = "Claude Code 没有登录 Claude 订阅账号：在终端运行 claude auth login"
+            elif "max_turns" in msg:
+                msg = "Claude 轮数用完了还没做完（文件可能已改了一部分，可以撤销）"
+            raise ImportError_(msg or "Claude 返回错误")
+        return str(final.get("result") or "")
+
+    def _on_event(self, jid: str, ev: dict) -> dict | None:
+        job = self.jobs[jid]
+        t = ev.get("type")
+        if t == "system" and ev.get("subtype") == "init":
+            n = len([x for x in ev.get("tools", []) if "claude-in-chrome" in x])
+            self._step(jid, f"Claude 已启动（模型 {ev.get('model')}" + (f"，浏览器工具 {n} 个）" if n else "）"))
+        elif t == "assistant":
+            for c in ev.get("message", {}).get("content", []):
+                if c.get("type") == "tool_use":
+                    self._step(jid, "Claude " + describe_tool(c["name"], c.get("input") or {}))
+                elif c.get("type") == "text" and c.get("text", "").strip() and not c["text"].lstrip().startswith(("```", "{")):
+                    self._step(jid, "Claude：" + c["text"].strip().replace("\n", " ")[:160])
+        elif t == "rate_limit_event":
+            job["rate"] = ev.get("rate_limit_info")
+        elif t == "result":
+            u = ev.get("usage") or {}
+            job["usage"] = {k: (job.get("usage") or {}).get(k, 0) + (u.get(k) or 0)
+                            for k in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")}
+            self._step(jid, f"Claude 结束：{ev.get('num_turns')} 轮，{round((ev.get('duration_ms') or 0) / 1000)} 秒")
+            return ev
+        return None
+
+    # ----- 任务记录 -----
+
+    def _save(self, jid: str) -> None:
+        JOBS_DIR.mkdir(parents=True, exist_ok=True)
+        (JOBS_DIR / f"{jid}.json").write_text(json.dumps(self.jobs[jid], ensure_ascii=False, indent=1), encoding="utf-8")
+
+    def _load(self, jid: str) -> dict | None:
+        if not re.fullmatch(r"[0-9a-zA-Z-]{1,40}", jid or ""):
+            return None
+        p = JOBS_DIR / f"{jid}.json"
+        if not p.is_file():
+            return None
+        self.jobs[jid] = json.loads(p.read_text(encoding="utf-8"))
+        return self.jobs[jid]
 
     @staticmethod
     def asset(pid: str, name: str) -> Path | None:
@@ -307,3 +597,20 @@ class Importer:
             return None
         p = IMPORTS_DIR / pid / name
         return p if p.is_file() else None
+
+
+def describe_tool(name: str, inp: dict) -> str:
+    short = name.split("__")[-1]
+    path = inp.get("file_path") or inp.get("path") or ""
+    fname = Path(path).name if path else ""
+    if short == "Read":
+        return f"读取 {fname}" + (f"（第 {inp['offset']} 行起）" if inp.get("offset") else "")
+    if short in ("Edit", "MultiEdit"):
+        return f"修改 {fname}"
+    if short == "Grep":
+        return f"搜索「{str(inp.get('pattern'))[:40]}」"
+    if short == "Glob":
+        return f"查找文件 {inp.get('pattern')}"
+    if short == "navigate":
+        return f"打开 {str(inp.get('url'))[:80]}"
+    return f"调用 {short}"
