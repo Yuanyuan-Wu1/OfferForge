@@ -1,4 +1,4 @@
-// 导入面经（测试版）：输入帖子链接 → 服务端自动打开 Chrome，调用 claude -p --chrome 抓正文和图片 → 这里展示。
+// 导入面经（测试版）：输入帖子链接 → 服务端自动打开浏览器（默认 Edge），调用 claude -p --chrome 抓正文和图片 → 这里展示。
 // 只抓取、不写题库；分析、去重合并、批改是后续步骤。
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -11,7 +11,13 @@ const st = {
   timer: 0,
 };
 
-let ctx = null; // { postJSON, toast, isActive }
+let ctx = null;
+
+const hintText = (env) =>
+  `粘贴小红书或牛客的帖子链接。会自动使用 ${env?.browser || "浏览器"}（没开时最小化启动），由 Claude 通过 Claude in Chrome 扩展读出正文和图片，用的是你的 Claude 订阅额度。`;
+
+const envText = (env) =>
+  [env.claude ? "Claude Code ✓" : "Claude Code ✗ 没找到", env.browserFound ? `${env.browser} ✓` : `${env.browser || "浏览器"} ✗ 没找到`].join("　"); // { postJSON, toast, isActive }
 
 export function render(el, c) {
   ctx = c;
@@ -25,12 +31,10 @@ function view() {
   const j = st.job;
   const busy = j?.state === "running";
   const env = st.env;
-  const envLine = env
-    ? [env.claude ? "Claude Code ✓" : "Claude Code ✗ 没找到", env.chrome ? "Chrome ✓" : "Chrome ✗ 没找到"].join("　")
-    : "检查环境…";
+  const envLine = env ? envText(env) : "检查环境…";
   return `<div class="imp">
     <h2>导入面经 <span class="imp-tag">测试版 · 只抓取</span></h2>
-    <p class="imp-hint">粘贴小红书或牛客的帖子链接。会自动打开 Chrome（没开时最小化启动），由 Claude 通过 Chrome 扩展读出正文和图片，用的是你的 Claude 订阅额度。</p>
+    <p class="imp-hint">${esc(hintText(env))}</p>
     <form class="imp-form" id="impForm">
       <input id="impUrl" type="url" placeholder="https://www.xiaohongshu.com/explore/…" value="${esc(st.url)}" autocomplete="off" ${busy ? "disabled" : ""}>
       <button class="btn primary" type="submit" ${busy ? "disabled" : ""}>${busy ? "抓取中…" : "抓取"}</button>
@@ -91,7 +95,7 @@ async function loadEnv() {
   try {
     st.env = await (await fetch("/api/import/status")).json();
   } catch {
-    st.env = { claude: false, chrome: false };
+    st.env = { claude: false, browser: "浏览器", browserFound: false };
   }
   refresh();
 }
@@ -129,6 +133,8 @@ function refresh() {
   }
   if (input) input.disabled = busy;
   const envEl = root.querySelector(".imp-env");
-  if (envEl && st.env) envEl.textContent = [st.env.claude ? "Claude Code ✓" : "Claude Code ✗ 没找到", st.env.chrome ? "Chrome ✓" : "Chrome ✗ 没找到"].join("　");
+  if (envEl && st.env) envEl.textContent = envText(st.env);
+  const hint = root.querySelector(".imp-hint");
+  if (hint) hint.textContent = hintText(st.env);
   root.querySelector("#impJob").innerHTML = jobView();
 }

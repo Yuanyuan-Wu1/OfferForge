@@ -40,12 +40,12 @@ python server.py --open
 
 左侧 **导入面经**：粘贴小红书 / 牛客帖子链接 → **抓取**。服务端会：
 
-1. 检查 Chrome，没开就用默认用户配置最小化启动（带你的登录状态和 Claude in Chrome 扩展）；
-2. 后台调用 `claude -p --chrome`，让 Claude 在你的 Chrome 里打开帖子，读出正文、发布时间和图片地址；
+1. 检查浏览器（默认 **Edge**，`config.json` 的 `browser` 可改成 `chrome`），没开就用默认用户配置最小化启动（带你的登录状态和 Claude in Chrome 扩展）；
+2. 后台调用 `claude -p --chrome`，让 Claude 在你的浏览器里打开帖子，读出正文、发布时间和图片地址；
 3. 下载图片到 `runtime/imports/<帖子ID>/`（不进 git），页面展示正文和图片。
 
 - 用的是本机 Claude Code 登录的 **Claude 订阅（Pro）**，不走 API。子进程会去掉 `ANTHROPIC_*` 环境变量，并用 `--setting-sources project,local` 跳过 `~/.claude/settings.json`（那里的 `env` 可能把模型指向别的接口）。
-- 首次使用先在终端登录一次订阅账号：`claude auth login`；Chrome 里的 Claude in Chrome 扩展要登录同一个账号。
+- 首次使用先在终端登录一次订阅账号：`claude auth login`；在 Edge 里从 Chrome 应用商店安装 Claude in Chrome 扩展，登录同一个账号；只在一个浏览器里装，免得 Claude 连错。
 - 模型在 `config.json` 的 `claudeModel` 里改（默认 `sonnet`）。
 - 分析、去重合并、批改还没接入，规则草稿在 `agent/CLAUDE.md`。
 

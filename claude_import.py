@@ -1,7 +1,7 @@
 """导入面经 · 第一步：抓帖子。
 
-流程：确保 Chrome 在运行（没开就用默认用户配置最小化启动）→ 后台调用 `claude -p --chrome`，
-让 Claude 通过 Claude in Chrome 扩展在你自己的 Chrome 里打开帖子、读出正文和图片地址 →
+流程：确保浏览器在运行（默认 Edge，config.json 的 browser 可改成 chrome；没开就用默认用户配置最小化启动）
+→ 后台调用 `claude -p --chrome`，让 Claude 通过 Claude in Chrome 扩展在你自己的浏览器里打开帖子、读出正文和图片地址 →
 Python 下载图片到 runtime/imports/<帖子ID>/，页面展示正文和图片。
 
 Claude 用的是本机 Claude Code 登录的 Claude 订阅（Pro）：
@@ -30,11 +30,13 @@ IMPORTS_DIR = RUNTIME_DIR / "imports"
 CST = timezone(timedelta(hours=8))
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
 
-CHROME_CANDIDATES = [
-    Path(os.environ.get("PROGRAMFILES", r"C:\Program Files")) / "Google/Chrome/Application/chrome.exe",
-    Path(os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)")) / "Google/Chrome/Application/chrome.exe",
-    Path(os.environ.get("LOCALAPPDATA", "")) / "Google/Chrome/Application/chrome.exe",
-]
+_PF = os.environ.get("PROGRAMFILES", r"C:\Program Files")
+_PF86 = os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)")
+_LOCAL = os.environ.get("LOCALAPPDATA", "")
+BROWSERS = {
+    "edge": {"name": "Edge", "exe": "msedge.exe", "paths": [Path(b) / "Microsoft/Edge/Application/msedge.exe" for b in (_PF86, _PF, _LOCAL)]},
+    "chrome": {"name": "Chrome", "exe": "chrome.exe", "paths": [Path(b) / "Google/Chrome/Application/chrome.exe" for b in (_PF, _PF86, _LOCAL)]},
+}
 
 # 小红书：页面里的 __INITIAL_STATE__ 就有正文、发布时间和原图地址
 XHS_JS = (
@@ -48,7 +50,7 @@ PROMPT = """你是 OfferLib 的抓取助手，只负责把一篇面经帖子的�
 帖子链接：{url}
 
 步骤：
-1. 如果你没有 Chrome 浏览器工具（名字含 claude-in-chrome），立刻只输出：{{"ok": false, "error": "no_browser"}}
+1. 如果你没有浏览器工具（名字含 claude-in-chrome），立刻只输出：{{"ok": false, "error": "no_browser"}}
 2. 新开一个标签页打开链接，等页面加载完。
 3. 用 javascript 工具读取内容：
    - 小红书（xiaohongshu.com / xhslink.com / rednote.com）：执行
@@ -68,11 +70,12 @@ class ImportError_(Exception):
     pass
 
 
-def find_chrome() -> Path | None:
-    for p in CHROME_CANDIDATES:
+def find_browser(key: str) -> Path | None:
+    b = BROWSERS[key]
+    for p in b["paths"]:
         if p.is_file():
             return p
-    found = shutil.which("chrome")
+    found = shutil.which(b["exe"])
     return Path(found) if found else None
 
 
@@ -86,15 +89,16 @@ def find_claude() -> Path | None:
     return exe if exe.is_file() else p
 
 
-def chrome_running() -> bool:
+def browser_running(key: str) -> bool:
+    exe = BROWSERS[key]["exe"]
     try:
         out = subprocess.run(
-            ["tasklist", "/FI", "IMAGENAME eq chrome.exe", "/NH"],
+            ["tasklist", "/FI", f"IMAGENAME eq {exe}", "/NH"],
             capture_output=True, timeout=10, creationflags=subprocess.CREATE_NO_WINDOW,
         ).stdout.decode("gbk", "ignore")
     except (OSError, subprocess.TimeoutExpired):
         return False
-    return "chrome.exe" in out.lower()
+    return exe in out.lower()
 
 
 def clean_env() -> dict:
@@ -136,15 +140,17 @@ def extract_json(text: str) -> dict:
 class Importer:
     """同一时间只跑一个任务；任务状态存在内存里，前端轮询。"""
 
-    def __init__(self, model: str = "sonnet", timeout: int = 300) -> None:
+    def __init__(self, model: str = "sonnet", browser: str = "edge", timeout: int = 300) -> None:
         self.model = model
+        self.browser = browser if browser in BROWSERS else "edge"
+        self.bname = BROWSERS[self.browser]["name"]
         self.timeout = timeout
         self.jobs: dict[str, dict] = {}
         self.lock = threading.Lock()
         self.current: str | None = None
 
     def status(self) -> dict:
-        return {"claude": bool(find_claude()), "chrome": bool(find_chrome()), "busy": self.current is not None}
+        return {"claude": bool(find_claude()), "browser": self.bname, "browserFound": bool(find_browser(self.browser)), "busy": self.current is not None}
 
     def start(self, url: str) -> dict:
         url = url.strip()
@@ -172,16 +178,16 @@ class Importer:
     def _run(self, jid: str) -> None:
         job = self.jobs[jid]
         try:
-            self._ensure_chrome(jid)
+            self._ensure_browser(jid)
             data = self._ask_claude(jid, job["url"])
             if data.get("error") == "no_browser":
-                self._step(jid, "Claude 没连上 Chrome 扩展，5 秒后重试一次")
+                self._step(jid, f"Claude 没连上 {self.bname} 里的扩展，5 秒后重试一次")
                 time.sleep(5)
                 data = self._ask_claude(jid, job["url"])
             if not data.get("ok"):
                 err = data.get("error") or "抓取失败"
                 if err == "no_browser":
-                    err = "Claude 连不上 Chrome：确认 Chrome 已装好 Claude in Chrome 扩展，并用同一个 Claude 账号登录"
+                    err = f"Claude 连不上 {self.bname}：确认 {self.bname} 已装好 Claude in Chrome 扩展，并登录了同一个 Claude 账号"
                 raise ImportError_(err)
             job["result"] = self._finish(jid, job["url"], data)
             job["state"] = "done"
@@ -195,18 +201,19 @@ class Importer:
         finally:
             self.current = None
 
-    def _ensure_chrome(self, jid: str) -> None:
-        if chrome_running():
-            self._step(jid, "Chrome 已在运行")
+    def _ensure_browser(self, jid: str) -> None:
+        name = self.bname
+        if browser_running(self.browser):
+            self._step(jid, f"{name} 已在运行")
             return
-        chrome = find_chrome()
-        if not chrome:
-            raise ImportError_("没找到 Chrome（chrome.exe）")
-        self._step(jid, "Chrome 没开，正在最小化启动（默认用户配置，带登录状态和扩展）")
-        subprocess.Popen([str(chrome), "--start-minimized"], creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NO_WINDOW,
+        exe = find_browser(self.browser)
+        if not exe:
+            raise ImportError_(f"没找到 {name}（{BROWSERS[self.browser]['exe']}）")
+        self._step(jid, f"{name} 没开，正在最小化启动（默认用户配置，带登录状态和扩展）")
+        subprocess.Popen([str(exe), "--start-minimized"], creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NO_WINDOW,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(6)  # 等扩展的后台脚本起来
-        self._step(jid, "Chrome 已启动")
+        self._step(jid, f"{name} 已启动")
 
     def _ask_claude(self, jid: str, url: str) -> dict:
         claude = find_claude()
@@ -248,7 +255,7 @@ class Importer:
         t = ev.get("type")
         if t == "system" and ev.get("subtype") == "init":
             n = len([x for x in ev.get("tools", []) if "claude-in-chrome" in x])
-            self._step(jid, f"Claude 已启动（模型 {ev.get('model')}，Chrome 工具 {n} 个）")
+            self._step(jid, f"Claude 已启动（模型 {ev.get('model')}，浏览器工具 {n} 个）")
         elif t == "assistant":
             for c in ev.get("message", {}).get("content", []):
                 if c.get("type") == "tool_use":

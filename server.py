@@ -10,7 +10,7 @@
 其余内容一个字节都不改（保留 BOM 和 CRLF 换行）。
 /api/grade 把卡片上的回答转给 DeepSeek 判分；/api/asr/* 把录音转给阿里云百炼 fun-asr-realtime 识别
 （密钥都放在 secrets.json，不进 git）。
-/api/import/* 导入面经（测试版）：自动打开 Chrome，调用本机 claude -p --chrome 抓帖子正文和图片（见 claude_import.py）。
+/api/import/* 导入面经（测试版）：自动打开浏览器（默认 Edge），调用本机 claude -p --chrome 抓帖子正文和图片（见 claude_import.py）。
 """
 
 from __future__ import annotations
@@ -1129,7 +1129,7 @@ def main() -> None:
     # Windows 上 SO_REUSEADDR 允许多个进程绑定同一端口，关掉它，重复启动时直接报错
     ThreadingHTTPServer.allow_reuse_address = sys.platform != "win32"
     try:
-        server = ThreadingHTTPServer(("127.0.0.1", int(config["port"])), make_handler(library, projects, ReviewWriter(library), grader, Asr(grader.path), ActivityLog(library), Importer(config.get("claudeModel", "sonnet"))))
+        server = ThreadingHTTPServer(("127.0.0.1", int(config["port"])), make_handler(library, projects, ReviewWriter(library), grader, Asr(grader.path), ActivityLog(library), Importer(config.get("claudeModel", "sonnet"), config.get("browser", "edge"))))
     except OSError as e:
         print(f"[错误] 端口 {config['port']} 已被占用（OfferLib 可能已在运行）：{e}")
         sys.exit(1)
