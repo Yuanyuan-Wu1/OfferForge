@@ -212,6 +212,7 @@ async function load({ silent = false, quiet = false } = {}) {
     }
     const prev = state.lib;
     state.lib = buildLibrary(data.files.knowledge.text, data.files.posts.text);
+    pruneCardSession();
     state.version = data.version;
     $("#loadedInfo").textContent = `已读取 ${data.loadedAt.slice(11, 16)}`;
     $("#loadedInfo").title = `${data.notesDir}\n${data.files.knowledge.name}  修改于 ${data.files.knowledge.mtime}\n${data.files.posts.name}  修改于 ${data.files.posts.mtime}`;
@@ -887,6 +888,23 @@ function endCards() {
   renderViews();
   renderList();
   renderDetail();
+}
+
+// 题库里已经没有的题（被删、改了题号、或恢复了旧版 Markdown）从进行中的一轮里去掉；剩不下就结束这一轮
+function pruneCardSession() {
+  const c = state.card;
+  if (!c || c.phase === "done") return;
+  const rest = c.queue.slice(c.idx).filter((id) => state.lib.byId.has(id));
+  if (rest.length === c.queue.length - c.idx) return;
+  c.queue = [...c.queue.slice(0, c.idx), ...rest];
+  if (!rest.length) {
+    if (c.results.length) c.phase = "done";
+    else state.card = null;
+  } else if (c.phase !== "front") {
+    c.phase = "front";
+    c.marks = [];
+  }
+  saveCard();
 }
 
 const cardQuestion = () => (state.card && state.card.phase !== "done" ? state.lib.byId.get(state.card.queue[state.card.idx]) : null);
