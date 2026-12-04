@@ -3,7 +3,6 @@ import { render, inline, setLinkResolver } from "./md.js";
 import { parseProject, renderProjectPage, decorateOutline, examSummary } from "./projects.js";
 import * as srs from "./srs.js";
 import * as sum from "./summary.js";
-import * as imp from "./importer.js";
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -23,7 +22,6 @@ const VIEWS = [
   { key: "review", label: "复习队列", icon: '<svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/><path d="M12 7v5l3 2"/></svg>' },
   { key: "cards", label: "卡片复习", icon: '<svg viewBox="0 0 24 24"><rect x="3" y="6" width="14" height="14" rx="2"/><path d="M7 3h11a3 3 0 0 1 3 3v11"/><path d="m7 13 2.5 2.5L14 11"/></svg>' },
   { key: "posts", label: "按帖子", icon: '<svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>' },
-  { key: "import", label: "导入面经", icon: '<svg viewBox="0 0 24 24"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>' },
   { key: "stats", label: "统计与检查", icon: '<svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>' },
 ];
 
@@ -432,7 +430,6 @@ function renderViews() {
     cards: srs.buildDeck(questions).due.length || "",
     posts: posts.length,
     stats: checks.length,
-    import: "",
   };
   $("#views").innerHTML = VIEWS.map(
     (v) =>
@@ -440,7 +437,7 @@ function renderViews() {
         <span class="count ${v.key === "stats" && counts.stats ? "alert" : ""}">${v.key === "stats" ? (counts.stats || "") : counts[v.key]}</span></button>`
   ).join("");
   $("#views").title = "";
-  document.querySelector(".layout").classList.toggle("wide", state.view === "stats" || state.view === "import");
+  document.querySelector(".layout").classList.toggle("wide", state.view === "stats");
   store.set("view", state.view);
   if (state.view !== "project" && /^#(proj|doc)\//.test(location.hash)) history.replaceState(null, "", location.pathname);
   if (state.view === "cards" && location.hash) history.replaceState(null, "", location.pathname);
@@ -512,11 +509,6 @@ function renderList() {
 
   if (v === "project") return renderProjectList();
   if (v === "cards") return renderCardList();
-  if (v === "import") {
-    state.listIds = [];
-    list.innerHTML = "";
-    return;
-  }
 
   if (v === "posts") {
     const kw = state.search.trim().toLowerCase();
@@ -596,20 +588,6 @@ function renderDetail() {
   if (state.view === "cards") {
     el.classList.remove("recite");
     el.innerHTML = cardView();
-    return;
-  }
-  if (state.view === "import") {
-    el.classList.remove("recite");
-    // 题库自动刷新也会走到这里：导入页已经渲染过就只更新「待作答」列表，免得打断输入
-    if (el.querySelector(".imp")) return imp.updatePending();
-    imp.render(el, {
-      postJSON,
-      toast,
-      isActive: () => state.view === "import",
-      reload: () => load({ silent: true }),
-      questions: () => state.lib?.questions || [],
-      startCards: (ids, scope) => startCards(ids.map((id) => state.lib.byId.get(id)).filter(Boolean), scope),
-    });
     return;
   }
   if (state.view === "project") {
@@ -1870,7 +1848,7 @@ function moveSelection(delta) {
 }
 
 // 当前是否在「非题目列表」视图（帖子 / 统计 / 项目），筛选操作要切回全部题目
-const offQuestionView = () => ["posts", "stats", "project", "cards", "import"].includes(state.view);
+const offQuestionView = () => ["posts", "stats", "project", "cards"].includes(state.view);
 
 function bind() {
   setLinkResolver((href) => {

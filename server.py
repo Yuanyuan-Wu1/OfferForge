@@ -10,8 +10,6 @@
 其余内容一个字节都不改（保留 BOM 和 CRLF 换行）。
 /api/grade 把卡片上的回答转给 DeepSeek 判分；/api/asr/* 把录音转给阿里云百炼 fun-asr-realtime 识别
 （密钥都放在 secrets.json，不进 git）。
-/api/import/* 导入面经：自动打开浏览器（默认 Edge）用本机 claude -p --chrome 抓帖子，再调用 claude -p（规则见 agent/CLAUDE.md）
-分析、去重合并、写答案并写入两份 Markdown；导入前自动备份，可撤销（见 claude_import.py）。
 """
 
 from __future__ import annotations
@@ -38,8 +36,6 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
-
-from claude_import import Importer, ImportError_
 
 ROOT = Path(__file__).resolve().parent
 WEB_DIR = ROOT / "web"
@@ -954,7 +950,7 @@ class Projects:
         return target
 
 
-def make_handler(library: Library, projects: Projects, writer: ReviewWriter, grader: Grader, asr: Asr, activity: ActivityLog, importer: Importer):
+def make_handler(library: Library, projects: Projects, writer: ReviewWriter, grader: Grader, asr: Asr, activity: ActivityLog):
     class Handler(BaseHTTPRequestHandler):
         server_version = "OfferLib/1.0"
 
@@ -982,7 +978,7 @@ def make_handler(library: Library, projects: Projects, writer: ReviewWriter, gra
 
         def do_POST(self) -> None:  # noqa: N802
             path = urlparse(self.path).path
-            actions = {"/api/review": writer.append, "/api/review/undo": writer.undo, "/api/grade": None, "/api/summary/points": None, "/api/import/start": None, "/api/import/undo": None}
+            actions = {"/api/review": writer.append, "/api/review/undo": writer.undo, "/api/grade": None, "/api/summary/points": None}
             if path not in actions and not path.startswith("/api/asr/"):
                 return self.send_error(HTTPStatus.NOT_FOUND)
             # 防止其他网页跨站写入：要求自定义请求头（跨站请求会先被预检拦下），并核对 Origin
@@ -999,15 +995,9 @@ def make_handler(library: Library, projects: Projects, writer: ReviewWriter, gra
                     return self.send_json(grader.grade(body))
                 if path == "/api/summary/points":
                     return self.send_json(grader.knowledge_list(body))
-                if path == "/api/import/start":
-                    return self.send_json(importer.start(str(body.get("url") or "")))
-                if path == "/api/import/undo":
-                    return self.send_json(importer.undo(str(body.get("id") or "")))
                 actions[path](body)
             except GradeError as e:
                 return self.send_json_status(HTTPStatus.BAD_GATEWAY, {"error": str(e)})
-            except ImportError_ as e:
-                return self.send_json_status(HTTPStatus.CONFLICT, {"error": str(e)})
             except ReviewError as e:
                 return self.send_json_status(e.status, {"error": str(e)})
             except (ValueError, json.JSONDecodeError):
@@ -1050,18 +1040,6 @@ def make_handler(library: Library, projects: Projects, writer: ReviewWriter, gra
                 return self.send_json(activity.payload())
             if path == "/api/asr/status":
                 return self.send_json(asr.status())
-            if path == "/api/import/status":
-                return self.send_json(importer.status())
-            if path == "/api/import/job":
-                try:
-                    return self.send_json(importer.get(query.get("id", "")))
-                except ImportError_ as e:
-                    return self.send_json_status(HTTPStatus.NOT_FOUND, {"error": str(e)})
-            if path == "/api/import/asset":
-                target = importer.asset(query.get("post", ""), query.get("name", ""))
-                if target is None:
-                    return self.send_error(HTTPStatus.NOT_FOUND)
-                return self.send_file(target, cache=True)
             if path == "/api/health":
                 return self.send_json({"app": "OfferLib", "pid": os.getpid()})
             if path == "/api/version":
@@ -1131,12 +1109,8 @@ def main() -> None:
     mimetypes.add_type("image/webp", ".webp")
     # Windows 上 SO_REUSEADDR 允许多个进程绑定同一端口，关掉它，重复启动时直接报错
     ThreadingHTTPServer.allow_reuse_address = sys.platform != "win32"
-    # 用 --notes 指定别的笔记目录（测试副本）时，活动日志单独记，不污染真实的学习总结
-    activity_path = ROOT / "runtime" / "activity-test.json" if args.notes else ROOT / "activity.json"
-    activity_path.parent.mkdir(exist_ok=True)
-    activity = ActivityLog(library, activity_path)
     try:
-        server = ThreadingHTTPServer(("127.0.0.1", int(config["port"])), make_handler(library, projects, ReviewWriter(library), grader, Asr(grader.path), activity, Importer(library, config.get("claudeModel", "sonnet"), config.get("claudeAnalyzeModel", "opus"), config.get("browser", "edge"), config.get("claudeAnalyzeEffort", "medium"), config.get("projectRepos", []))))
+        server = ThreadingHTTPServer(("127.0.0.1", int(config["port"])), make_handler(library, projects, ReviewWriter(library), grader, Asr(grader.path), ActivityLog(library)))
     except OSError as e:
         print(f"[错误] 端口 {config['port']} 已被占用（OfferLib 可能已在运行）：{e}")
         sys.exit(1)

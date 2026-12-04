@@ -2,13 +2,5 @@
   "notesDir": "E:\\study files\\code\\github\\BaGU\\笔记\\真题",
   "knowledgeFile": "真题-按知识点.md",
   "postsFile": "真题-按帖子.md",
-  "port": 8765,
-  "browser": "edge",
-  "claudeModel": "sonnet",
-  "claudeAnalyzeModel": "opus",
-  "claudeAnalyzeEffort": "medium",
-  "projectRepos": [
-    "E:/study files/code/github/ai-platform",
-    "E:/study files/code/github/AgentEcommerce"
-  ]
+  "port": 8765
 }
