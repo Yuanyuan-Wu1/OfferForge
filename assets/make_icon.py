@@ -1,10 +1,12 @@
 """生成 OfferLib 图标：蓝色渐变底 + 一叠题卡 + 绿色对勾徽章。
 
     python assets/make_icon.py
+    python assets/make_icon.py --pwa-only
 
 输出 assets/offerlib-cards.ico（快捷方式用）、assets/offerlib.png 和 web/icon.png（网页 favicon）。
 """
 
+import argparse
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter
@@ -76,8 +78,7 @@ def build() -> Image.Image:
     return img
 
 
-if __name__ == "__main__":
-    big = build()
+def save_desktop(big: Image.Image) -> None:
     big.save(HERE / "offerlib-cards.ico", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
     big.resize((256, 256), Image.LANCZOS).save(HERE / "offerlib.png")
     big.resize((128, 128), Image.LANCZOS).save(HERE.parent / "web" / "icon.png")
@@ -92,4 +93,20 @@ if __name__ == "__main__":
         preview.alpha_composite(icon, (x, 256 + 50))
         x += s + 20
     preview.save(HERE / "preview.png")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--pwa-only", action="store_true")
+    args = parser.parse_args()
+    big = build()
+    mobile = HERE.parent / "web" / "mobile"
+    mobile.mkdir(parents=True, exist_ok=True)
+    for size in (192, 512):
+        big.resize((size, size), Image.LANCZOS).save(mobile / f"icon-{size}.png")
+    apple = Image.new("RGBA", big.size, "#1e3a8a")
+    apple.alpha_composite(big)
+    apple.convert("RGB").resize((180, 180), Image.LANCZOS).save(mobile / "apple-touch-icon.png")
+    if not args.pwa_only:
+        save_desktop(big)
     print("ok")

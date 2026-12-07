@@ -167,6 +167,26 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .theme-seg button:hover { color: var(--text); }
 .theme-seg button.on { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
 .theme-seg i { width: 10px; height: 10px; border-radius: 50%; border: 1px solid var(--border-strong); }
+
+/* Git 同步状态药丸：圆点颜色表示状态，悬停看详情，点击先拉后推 */
+.sync-pill {
+  --dot: var(--text-3);
+  display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 11px 0 9px; border-radius: 999px; cursor: pointer;
+  background: var(--surface-2); border: 1px solid var(--border-strong); color: var(--text-2); font-size: 12px; font-weight: 600; white-space: nowrap;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+.sync-pill:hover { background: var(--surface-3); color: var(--text); }
+.sync-pill:disabled { cursor: progress; }
+.sync-pill[hidden] { display: none; }
+.sync-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dot); flex: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--dot) 22%, transparent); }
+.sync-pill[data-state="idle"] { --dot: var(--st-good); }
+.sync-pill[data-state="pending"] { --dot: var(--st-warn); color: var(--text); }
+.sync-pill[data-state="syncing"] { --dot: var(--accent); color: var(--accent-text); }
+.sync-pill[data-state="syncing"] .sync-dot { animation: sync-pulse 1s ease-in-out infinite; }
+.sync-pill[data-state="error"] { --dot: var(--st-crit); color: var(--st-crit); border-color: color-mix(in srgb, var(--st-crit) 45%, transparent); background: color-mix(in srgb, var(--st-crit) 8%, var(--surface-2)); }
+.sync-pill[data-state="disabled"] { --dot: var(--text-3); color: var(--text-3); }
+.sync-pill[data-state="disabled"] .sync-dot { box-shadow: none; }
+@keyframes sync-pulse { 50% { opacity: 0.35; transform: scale(0.75); } }
 .link-btn { background: none; border: 0; color: var(--accent-text); cursor: pointer; font-size: 12px; padding: 0; }
 
 /* ---------- 三栏布局 ---------- */
@@ -508,6 +528,11 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 :root[data-theme^="border"] .btn.primary { background: var(--accent); color: #fff; box-shadow: none; }
 :root[data-theme="border"] .btn.primary { background: #1b8f71; }
 :root[data-theme^="border"] .theme-seg button.on { background: var(--nav-active); color: var(--text); }
+:root[data-theme^="border"] .sync-pill { background: var(--surface); border-color: transparent; box-shadow: var(--btn-shadow); }
+:root[data-theme^="border"] .sync-pill:hover { background: var(--surface-2); }
+:root[data-theme^="border"] .sync-pill[data-state="error"] { box-shadow: 0 0 0 1px color-mix(in srgb, var(--st-crit) 50%, transparent); }
+:root[data-theme="navy"] .sync-pill { background: var(--surface-2); border-color: var(--border-strong); }
+:root[data-theme="light"] .sync-pill[data-state="pending"] { --dot: #e0a000; }
 
 /* 列表：圆角条目，不用分隔线 */
 :root[data-theme^="border"] .pane-head { border-bottom: 0; padding: 14px 16px 8px; }
@@ -552,6 +577,15 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
   .layout { grid-template-columns: 210px 320px 1fr; }
   .layout.wide { grid-template-columns: 210px 1fr; }
   .chips { display: none; }
+  .loaded { display: none; }
+  .top-actions { gap: 8px; }
+}
+/* 更窄时药丸只留圆点（悬停看详情），顶栏不换行 */
+@media (max-width: 860px) {
+  .sync-pill { padding: 0 9px; }
+  .sync-pill .sync-label { display: none; }
+  .topbar { gap: 10px; padding: 8px 12px; }
+  .search { min-width: 120px; }
 }
 
 /* ---------- 统计与检查：二级栏目 ---------- */
@@ -598,3 +632,13 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .hm-c:not(.future):hover { outline: 2px solid var(--text); }
 .hm-legend { display: inline-flex; align-items: center; gap: 3px; font-size: 11.5px; color: var(--text-3); }
 .hm-legend .hm-c { cursor: default; }
+
+/* 项目里的独立 HTML（⭐ 交互精讲）：iframe 占满详情区 */
+.group-head.star { color: #d99a00; }
+.item.star { border-left: 3px solid #f5b400; }
+.item.star .item-title span::before { content: "⭐ "; }
+#detail:has(> .html-page) { height: 100%; max-width: none; padding: 0; }
+.detail.html-page { max-width: none; height: 100%; padding: 0; display: flex; flex-direction: column; }
+.html-bar { display: flex; align-items: center; gap: 12px; padding: 8px 140px 8px 16px; border-bottom: 1px solid var(--border); }
+.html-bar .crumbs { margin: 0; flex: 1; min-width: 0; }
+.html-frame { flex: 1; width: 100%; border: 0; min-height: 0; background: #fff; }

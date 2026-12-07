@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>OfferLib · 面经题库</title>
   <link rel="icon" type="image/png" href="icon.png">
+  <link rel="manifest" href="manifest.webmanifest">
   <link rel="stylesheet" href="app.css">
 </head>
 <body>
@@ -19,6 +20,9 @@
       <span class="loaded" id="loadedInfo" title=""></span>
       <button class="btn" id="refreshBtn" title="重新读取两份 Markdown">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>刷新题库
+      </button>
+      <button class="sync-pill" id="syncPill" data-state="disabled" title="Git 同步状态" hidden>
+        <i class="sync-dot"></i><span class="sync-label" id="syncLabel">未配置同步</span>
       </button>
       <label class="switch" title="Markdown 文件变化时自动刷新">
         <input type="checkbox" id="autoRefresh"><span>自动</span>

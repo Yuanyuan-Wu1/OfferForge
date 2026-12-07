@@ -1,6 +1,21 @@
 {
-  "notesDir": "E:\\study files\\code\\github\\BaGU\\笔记\\真题",
+  "notesDir": "E:\\study files\\code\\github\\BaGU\\offerLib知识库\\真题",
   "knowledgeFile": "真题-按知识点.md",
   "postsFile": "真题-按帖子.md",
-  "port": 8765
+  "port": 8765,
+  "sync": {
+    "enabled": true,
+    "repoDir": "E:\\study files\\code\\github\\BaGU\\offerLib知识库",
+    "watchScope": "repo",
+    "remote": "origin",
+    "branch": "main",
+    "pullOnStart": true,
+    "autoPush": true,
+    "pollSeconds": 3,
+    "debounceSeconds": 8,
+    "reviewDebounceSeconds": 3,
+    "remotePollSeconds": 300,
+    "watchGlobs": ["**/*"],
+    "checkAppUpdate": true
+  }
 }

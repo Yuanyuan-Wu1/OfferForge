@@ -19,14 +19,23 @@ import urllib.request
 import webbrowser
 from pathlib import Path
 
+from git_sync import check_app_update
+
 ROOT = Path(__file__).resolve().parent
 LOG_DIR = ROOT / "logs"
 
 
+def read_config() -> dict:
+    try:
+        return json.loads((ROOT / "config.json").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return {}
+
+
 def port() -> int:
     try:
-        return int(json.loads((ROOT / "config.json").read_text(encoding="utf-8-sig")).get("port", 8765))
-    except (OSError, ValueError):
+        return int(read_config().get("port", 8765))
+    except (TypeError, ValueError):
         return 8765
 
 
@@ -67,20 +76,33 @@ def python_console_less() -> str:
     return str(w if w.exists() else exe)
 
 
-def start_server() -> bool:
+def post(path: str, timeout: float) -> dict:
+    request = urllib.request.Request(BASE + path, data=b"{}", headers={"X-OfferLib": "1"}, method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return json.load(response)
+    except (OSError, ValueError):
+        return {}
+
+
+def start_server(app_update: dict | None = None) -> bool:
     LOG_DIR.mkdir(exist_ok=True)
-    log = open(LOG_DIR / "server.log", "a", encoding="utf-8")
-    log.write(f"\n===== {time.strftime('%Y-%m-%d %H:%M:%S')} 启动 =====\n")
-    log.flush()
-    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1",
+               OFFERLIB_APP_UPDATE_JSON=json.dumps(app_update, ensure_ascii=False))
     flags = 0
     if sys.platform == "win32":
         flags = subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
-    subprocess.Popen(
-        [python_console_less(), str(ROOT / "server.py")],
-        cwd=ROOT, stdout=log, stderr=log, stdin=subprocess.DEVNULL, env=env, creationflags=flags, close_fds=True,
-    )
-    for _ in range(50):  # 最多等 5 秒
+    with open(LOG_DIR / "server.log", "a", encoding="utf-8") as log:
+        log.write(f"\n===== {time.strftime('%Y-%m-%d %H:%M:%S')} 启动 =====\n")
+        if app_update is not None:
+            log.write(f"[程序更新] {env['OFFERLIB_APP_UPDATE_JSON']}\n")
+        log.flush()
+        process = subprocess.Popen(
+            [python_console_less(), str(ROOT / "server.py")],
+            cwd=ROOT, stdout=log, stderr=log, stdin=subprocess.DEVNULL, env=env, creationflags=flags, close_fds=True,
+        )
+    deadline = time.monotonic() + 40
+    while process.poll() is None and time.monotonic() < deadline:
         time.sleep(0.1)
         if health() == "ok":
             return True
@@ -336,9 +358,14 @@ def launch() -> None:
             error=True,
         )
         return
-    if state == "down" and not start_server():
-        message(f"OfferLib 服务没能启动，请查看日志：\n{LOG_DIR / 'server.log'}", error=True)
-        return
+    if state == "ok":
+        post("/api/sync/pull", timeout=5)
+    else:
+        sync = read_config().get("sync") or {}
+        app_update = check_app_update(ROOT) if sync.get("checkAppUpdate", True) else None
+        if not start_server(app_update):
+            message(f"OfferLib 服务没能启动，请查看日志：\n{LOG_DIR / 'server.log'}", error=True)
+            return
     open_window()
 
 
@@ -347,6 +374,17 @@ def stop() -> None:
         message("OfferLib 服务没有在运行。")
         return
     pid = int(health.pid)
+    result = post("/api/shutdown", timeout=15)
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        state = health()
+        if state == "down":
+            detail = f"\n{result['message']}" if result.get("message") else ""
+            message("OfferLib 服务已停止。" + detail)
+            return
+        if state != "ok" or health.pid != pid:
+            return
+        time.sleep(0.1)
     if sys.platform == "win32":
         subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
     else:

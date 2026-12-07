@@ -6,8 +6,8 @@
     python server.py --notes "D:/path/to/真题" --port 8765
 
 只用 Python 标准库，不需要安装任何依赖。服务只绑定 127.0.0.1。
-唯一的写操作是卡片复习的 /api/review：在对应题目下追加一行「- 复习：」并更新「状态」，
-其余内容一个字节都不改（保留 BOM 和 CRLF 换行）。
+卡片复习的 /api/review 在对应题目下追加一行「- 复习：」并更新「状态」（保留 BOM 和 CRLF 换行）。
+可选的 Git 同步负责推送笔记改动和拉取手机复习记录。
 /api/grade 把卡片上的回答转给 DeepSeek 判分；/api/asr/* 把录音转给阿里云百炼 fun-asr-realtime 识别
 （密钥都放在 secrets.json，不进 git）。
 """
@@ -36,6 +36,8 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
+
+from git_sync import GitSyncManager
 
 ROOT = Path(__file__).resolve().parent
 WEB_DIR = ROOT / "web"
@@ -949,8 +951,23 @@ class Projects:
             return None
         return target
 
+    def page(self, pid: str, index: str) -> Path | None:
+        """projects.json 里 pages 登记的独立 HTML（可在项目目录之外，只认登记过的文件）。"""
+        project = self.by_id.get(pid)
+        if not project or not index.isdigit():
+            return None
+        pages = project.get("pages") or []
+        i = int(index)
+        if i >= len(pages):
+            return None
+        target = Path(pages[i]["file"])
+        if not target.is_file() or target.suffix.lower() != ".html":
+            return None
+        return target
 
-def make_handler(library: Library, projects: Projects, writer: ReviewWriter, grader: Grader, asr: Asr, activity: ActivityLog):
+
+def make_handler(library: Library, projects: Projects, writer: ReviewWriter, grader: Grader, asr: Asr,
+                 activity: ActivityLog, git_sync: GitSyncManager, shutdown_fn):
     class Handler(BaseHTTPRequestHandler):
         server_version = "OfferLib/1.0"
 
@@ -979,7 +996,9 @@ def make_handler(library: Library, projects: Projects, writer: ReviewWriter, gra
         def do_POST(self) -> None:  # noqa: N802
             path = urlparse(self.path).path
             actions = {"/api/review": writer.append, "/api/review/undo": writer.undo, "/api/grade": None, "/api/summary/points": None}
-            if path not in actions and not path.startswith("/api/asr/"):
+            sync_actions = {"/api/sync/pull": git_sync.pull_latest, "/api/sync/push": git_sync.sync_push,
+                            "/api/sync/flush": git_sync.sync_push}
+            if path not in actions and path not in sync_actions and path != "/api/shutdown" and not path.startswith("/api/asr/"):
                 return self.send_error(HTTPStatus.NOT_FOUND)
             # 防止其他网页跨站写入：要求自定义请求头（跨站请求会先被预检拦下），并核对 Origin
             origin = self.headers.get("Origin")
@@ -988,6 +1007,16 @@ def make_handler(library: Library, projects: Projects, writer: ReviewWriter, gra
                 return self.send_json_status(HTTPStatus.FORBIDDEN, {"error": "拒绝跨站写入"})
             if path.startswith("/api/asr/"):
                 return self.handle_asr(path, {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items()})
+            if path in sync_actions:
+                result = sync_actions[path]()
+                return self.send_json(dict(result, version=library.version(), status=git_sync.status()))
+            if path == "/api/shutdown":
+                git_sync.stop()
+                flushed = git_sync.flush()
+                try:
+                    return self.send_json({"ok": True, "flushed": flushed["ok"], "message": flushed["message"]})
+                finally:
+                    threading.Timer(0.1, shutdown_fn).start()
             try:
                 length = int(self.headers.get("Content-Length", "0"))
                 body = json.loads(self.rfile.read(min(length, 1024 * 1024)).decode("utf-8"))
@@ -995,7 +1024,11 @@ def make_handler(library: Library, projects: Projects, writer: ReviewWriter, gra
                     return self.send_json(grader.grade(body))
                 if path == "/api/summary/points":
                     return self.send_json(grader.knowledge_list(body))
-                actions[path](body)
+                with git_sync.lock:
+                    if git_sync.stopped.is_set():
+                        return self.send_json_status(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "OfferLib 正在关闭"})
+                    actions[path](body)
+                    git_sync.notify_review_write()
             except GradeError as e:
                 return self.send_json_status(HTTPStatus.BAD_GATEWAY, {"error": str(e)})
             except ReviewError as e:
@@ -1042,6 +1075,8 @@ def make_handler(library: Library, projects: Projects, writer: ReviewWriter, gra
                 return self.send_json(asr.status())
             if path == "/api/health":
                 return self.send_json({"app": "OfferLib", "pid": os.getpid()})
+            if path == "/api/sync/status":
+                return self.send_json(git_sync.status())
             if path == "/api/version":
                 return self.send_json({"version": library.version() + "||" + projects.version()})
             if path == "/api/projects":
@@ -1056,10 +1091,21 @@ def make_handler(library: Library, projects: Projects, writer: ReviewWriter, gra
                 if target is None:
                     return self.send_error(HTTPStatus.NOT_FOUND)
                 return self.send_file(target, cache=True)
+            if path == "/api/project-page":
+                target = projects.page(query.get("id", ""), query.get("i", ""))
+                if target is None:
+                    return self.send_error(HTTPStatus.NOT_FOUND)
+                return self.send_file(target)
             self.serve_static(path)
 
         def serve_static(self, path: str) -> None:
-            rel = "index.html" if path in ("", "/") else path.lstrip("/")
+            if path == "/mobile":
+                self.send_response(HTTPStatus.FOUND)
+                self.send_header("Location", "/mobile/")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            rel = {"": "index.html", "/": "index.html", "/mobile/": "mobile/index.html"}.get(path, path.lstrip("/"))
             target = (WEB_DIR / rel).resolve()
             if WEB_DIR not in target.parents or not target.is_file():
                 self.send_error(HTTPStatus.NOT_FOUND)
@@ -1091,9 +1137,11 @@ def main() -> None:
 
     mimetypes.add_type("application/javascript", ".js")
     mimetypes.add_type("text/css", ".css")
+    mimetypes.add_type("application/manifest+json", ".webmanifest")
 
     config = load_config(args)
     library = Library(config)
+    git_sync = GitSyncManager(config, library, app_root=ROOT)
     for path in library.files.values():
         if not path.exists():
             print(f"[警告] 找不到 {path}，页面会显示错误提示。")
@@ -1109,8 +1157,14 @@ def main() -> None:
     mimetypes.add_type("image/webp", ".webp")
     # Windows 上 SO_REUSEADDR 允许多个进程绑定同一端口，关掉它，重复启动时直接报错
     ThreadingHTTPServer.allow_reuse_address = sys.platform != "win32"
+
+    def shutdown() -> None:
+        server.shutdown()
+
     try:
-        server = ThreadingHTTPServer(("127.0.0.1", int(config["port"])), make_handler(library, projects, ReviewWriter(library), grader, Asr(grader.path), ActivityLog(library)))
+        handler = make_handler(library, projects, ReviewWriter(library), grader, Asr(grader.path),
+                               ActivityLog(library), git_sync, shutdown)
+        server = ThreadingHTTPServer(("127.0.0.1", int(config["port"])), handler)
     except OSError as e:
         print(f"[错误] 端口 {config['port']} 已被占用（OfferLib 可能已在运行）：{e}")
         sys.exit(1)
@@ -1118,13 +1172,17 @@ def main() -> None:
     print(f"OfferLib 已启动：{url}")
     print(f"笔记目录：{library.notes_dir}")
     print("按 Ctrl+C 停止。")
-    if args.open:
-        threading.Timer(0.6, lambda: webbrowser.open(url)).start()
     try:
+        git_sync.start()
+        if args.open:
+            threading.Timer(0.6, lambda: webbrowser.open(url)).start()
         server.serve_forever()
     except KeyboardInterrupt:
+        git_sync.stop()
+        git_sync.flush()
         print("\n已停止。")
     finally:
+        git_sync.stop()
         server.server_close()
 
 

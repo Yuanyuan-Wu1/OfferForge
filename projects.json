@@ -3,7 +3,8 @@
     "id": "ai-platform",
     "name": "ai-platform",
     "subtitle": "AI 创作平台 · 后端",
-    "root": "E:\\study files\\code\\github\\ai-platform\\docs\\myNotes\\useful",
+    "pages": [{"title": "Tessera 后端项目精讲", "file": "E:\\study files\\code\\github\\BaGU\\offerLib知识库\\项目精讲\\Tessera-后端项目精讲.html"}],
+    "root": "E:\\study files\\code\\github\\BaGU\\offerLib知识库\\项目文档\\ai-platform",
     "layout": "chapters",
     "chapters": [
       { "key": "断点", "title": "断点复习索引" },
@@ -37,7 +38,8 @@
     "id": "orderweave",
     "name": "OrderWeave",
     "subtitle": "多 Agent 电商客服 · AI",
-    "root": "E:\\study files\\code\\github\\AgentEcommerce\\docs\\learning",
+    "pages": [{"title": "OrderWeave Agent 项目精讲", "file": "E:\\study files\\code\\github\\BaGU\\offerLib知识库\\项目精讲\\OrderWeave-Agent项目精讲.html"}],
+    "root": "E:\\study files\\code\\github\\BaGU\\offerLib知识库\\项目文档\\OrderWeave",
     "layout": "sections",
     "sections": [
       {

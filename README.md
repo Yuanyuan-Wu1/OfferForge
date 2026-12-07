@@ -123,6 +123,8 @@ python server.py --open
 - **OrderWeave**（`AgentEcommerce/docs/learning`）：按「主链路 / 数据层 / 学习手册 / 面试材料 / 图与动画」分组；
   主链路每一步的「纯文本思路口述 / 更详细口述解释 / 理由层」变成标签，学习手册和面试材料带小目录，图与动画直接展示图片并可打开数据流动画。
 
+- **⭐ 交互精讲**：每个项目条目列表最上面的分组，嵌入 `BaGU/项目精讲/` 生成的独立 HTML（在 `projects.json` 的 `pages` 里登记绝对路径，只会提供登记过的文件）。右上角可以隐藏中间的条目列表，或在新标签页全屏打开；HTML 里的自评和勾选存在 OfferLib 这个地址的浏览器存储里，和直接双击打开文件时的记录互不相通。改完 `_src` 跑 `python build.py` 后刷新即可看到新版本。
+
 新增文档或改结构时编辑 `projects.json`（`layout: chapters` 按章节合并多份文档，`layout: sections` 按正则把标题分组）。
 
 ## Markdown 格式约定（应用靠这些解析，AI 写入时不要改格式）
@@ -156,3 +158,11 @@ python server.py --open
 ```
 
 「出现 N 次」由应用根据按帖子里的引用自动统计；与手写值不一致时，会出现在 **统计与检查 → 一致性检查** 里。
+
+## 多端同步与手机端 PWA
+
+1. 确认 `config.json` 的 `notesDir` 指向笔记目录，Git 已配置提交身份及 GitHub 登录。新建私有仓库可运行 `powershell -ExecutionPolicy Bypass -File tools/setup_notes_sync.ps1 -GitHubRepo OWNER/REPO`。已有私有空仓库时改用 `-RemoteUrl <仓库地址>`。脚本在笔记目录初始化 Git 并提交 Markdown 和 `.gitignore`，图片及 PDF 留在本机。
+2. 打开桌面 OfferLib 会拉取笔记更新。默认普通编辑停顿 8 秒后推送，桌面复习停顿 3 秒后推送，空闲时每 5 分钟检查手机端提交。关闭桌面服务时会立即尝试推送。断网时本地提交会保留，服务运行期间会自动重试。遇到需要手动合并的冲突时，两端的提交都会保留。
+3. 手机端使用 HTTPS。部署到 Cloudflare Pages 时将 `web` 作为静态输出目录，访问 `/mobile/` 并添加到主屏幕。按手机页提示填写私有笔记仓库、分支和 GitHub fine-grained PAT。令牌只授权该笔记仓库并开启 Contents 读写权限，在手机页中填写。部署目录只需静态应用资源。
+
+`config.json` 的 `sync` 可调整分支、轮询和推送间隔，也可以关闭笔记同步。桌面服务关闭时重新启动，启动器会尝试在 OfferLib 程序仓库工作区干净且可快进时更新程序。可用 `sync.checkAppUpdate` 关闭程序自更新。

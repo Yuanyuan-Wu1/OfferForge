@@ -4,6 +4,9 @@ import { render, slug } from "./md.js";
 const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const plain = (s) => s.replace(/`([^`]*)`/g, "$1").replace(/\*\*/g, "");
 
+export const PAGE_SECTION = "⭐ 交互精讲";
+const pageUrl = (pid, i) => `/api/project-page?id=${encodeURIComponent(pid)}&i=${i}`;
+
 export const EXAM_STATUS = {
   "✅": { label: "讲通", color: "var(--st-good)" },
   "⚠️": { label: "有断点", color: "var(--st-warn)" },
@@ -129,6 +132,16 @@ export function parseProject(data) {
     }
   }
 
+  // 独立 HTML 页面（如交互精讲）放在最前，用 iframe 嵌入
+  const pages = (cfg.pages || []).map((pg, i) => ({
+    key: `${PAGE_SECTION}/${pg.title}`,
+    title: pg.title,
+    section: PAGE_SECTION,
+    star: true,
+    layers: [{ label: "页面", kind: "html", src: pageUrl(cfg.id, i), md: "" }],
+  }));
+  items.unshift(...pages);
+
   const kept = items.filter((it) => it.layers.length);
   // 统计考核记录；建立标题锚点 → 条目/层 的索引，供文档内 #链接 跳转
   const anchors = new Map();
@@ -216,8 +229,18 @@ function renderGallery(pid, layer) {
   );
 }
 
-export function renderProjectPage(proj, item, layerIdx, recite) {
+export function renderProjectPage(proj, item, layerIdx, recite, wide = false) {
   const layer = item.layers[layerIdx] || item.layers[0];
+  if (layer.kind === "html") {
+    return `<div class="detail html-page">
+      <div class="html-bar">
+        <div class="crumbs"><a data-proj-home="${esc(proj.id)}">项目</a><span>›</span><span>${esc(proj.name)}</span><span>›</span><span>${esc(item.section)}</span><span>›</span><b>${esc(item.title)}</b></div>
+        <button class="btn" data-html-wide title="隐藏 / 显示中间的条目列表">${wide ? "显示条目列表" : "隐藏条目列表"}</button>
+        <a class="btn" href="${layer.src}" target="_blank" rel="noopener" title="在新标签页全屏打开">新标签页打开 ↗</a>
+      </div>
+      <iframe class="html-frame" src="${layer.src}" title="${esc(item.title)}"></iframe>
+    </div>`;
+  }
   const tabs = item.layers.length > 1
     ? `<div class="tabs">${item.layers
         .map((l, i) => `<button class="tab ${l === layer ? "on" : ""}" data-layer="${i}">${esc(l.label)}${l.kind === "exam" && l.exams?.length ? ` <span class="tab-n">${l.exams.length}</span>` : ""}</button>`)

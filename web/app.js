@@ -4,6 +4,11 @@ import { parseProject, renderProjectPage, decorateOutline, examSummary } from ".
 import * as srs from "./srs.js";
 import * as sum from "./summary.js";
 
+// 部署到 Cloudflare Pages 等公网地址时，根地址直接进手机端 PWA；本机（127.0.0.1 / localhost / file://）或带 ?desktop=1 时保持电脑版
+const REDIRECT_TO_MOBILE =
+  !["127.0.0.1", "localhost", ""].includes(location.hostname) && new URLSearchParams(location.search).get("desktop") !== "1";
+if (REDIRECT_TO_MOBILE) location.replace("./mobile/" + location.hash);
+
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
@@ -66,6 +71,7 @@ const state = {
   projectId: store.get("projectId", ""),
   projKey: null,
   projLayerLabel: store.get("projLayerLabel", ""),
+  projWide: store.get("projWide", false), // 交互精讲页：隐藏中间列
   // 卡片复习会话：{ queue: [题号], idx, phase: front|back|done, marks, results, scope }
   card: store.get("cardSession", null),
   cardBusy: false,
@@ -184,14 +190,14 @@ function renderProjectList() {
   let html = "", last = null;
   for (const it of items) {
     if (it.section !== last) {
-      html += `<div class="group-head">${esc(it.section)}</div>`;
+      html += `<div class="group-head ${it.star ? "star" : ""}">${esc(it.section)}</div>`;
       last = it.section;
     }
     const tags = [
       it.layers.length > 1 ? `<span>${it.layers.map((l) => esc(l.label)).join(" · ")}</span>` : "",
       it.exams.length ? `<span title="考核记录">${examSummary(it.exams)}</span>` : "",
     ].join("");
-    html += `<button class="item ${it.key === state.projKey ? "active" : ""}" data-proj-key="${esc(it.key)}">
+    html += `<button class="item ${it.star ? "star" : ""} ${it.key === state.projKey ? "active" : ""}" data-proj-key="${esc(it.key)}">
       <div class="item-title"><span>${esc(it.title)}</span></div>
       <div class="tags">${tags}</div></button>`;
   }
@@ -249,15 +255,21 @@ function showFatal(msg, dir) {
 
 // 自动刷新：轮询文件版本号，变化时重新读取
 let pollTimer = null;
+let pollTick = 0;
 function setAutoRefresh(on) {
   store.set("auto", on);
   clearInterval(pollTimer);
   if (!on) return;
   pollTimer = setInterval(async () => {
+    // 同步状态不用 2.5 秒查一次：每 4 轮（约 10 秒）查一次
+    if (++pollTick % 4 === 0) loadSyncStatus();
     try {
       const { version } = await (await fetch("/api/version", { cache: "no-store" })).json();
       const [libVer, projVer = ""] = version.split("||");
-      if (state.version && libVer !== state.version) load();
+      if (state.version && libVer !== state.version) {
+        load();
+        loadSyncStatus();
+      }
       if (state.projVersion == null) state.projVersion = projVer;
       else if (projVer !== state.projVersion) {
         state.projVersion = projVer;
@@ -267,6 +279,130 @@ function setAutoRefresh(on) {
       /* 服务停止时忽略 */
     }
   }, 2500);
+}
+
+// ---------- Git 同步状态（顶栏小药丸） ----------
+// 后端：GET /api/sync/status、POST /api/sync/pull、POST /api/sync/push；后端没有这些接口（404）时整块隐藏
+const sync = { status: null, available: false, busy: false };
+const SYNC_LABEL = { disabled: "未配置同步", idle: "已同步", syncing: "同步中", pending: "待推送", error: "同步异常" };
+
+async function loadSyncStatus() {
+  try {
+    const res = await fetch("/api/sync/status", { cache: "no-store" });
+    if (res.status === 404) {
+      sync.available = false;
+      sync.status = null;
+    } else if (res.ok) {
+      sync.available = true;
+      sync.status = await res.json();
+    }
+  } catch {
+    /* 服务停止或网络错误：保留上一次的状态 */
+  }
+  renderSyncPill();
+}
+
+function syncState(st) {
+  if (sync.busy) return "syncing";
+  if (!st || !st.configured || st.enabled === false || st.state === "disabled") return "disabled";
+  if (st.state === "error" || st.state === "syncing") return st.state;
+  if (st.state === "pending" || st.pendingChanges > 0 || st.dirtyFiles?.length) return "pending";
+  return "idle";
+}
+
+function fmtSyncTime(s) {
+  if (!s) return "从未";
+  const d = new Date(s);
+  if (isNaN(d)) return String(s);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function syncTooltip(st) {
+  if (!st) return "Git 同步状态";
+  if (!st.configured || st.enabled === false) {
+    const why = st.lastAction || st.reason;
+    return `未配置 Git 同步${why ? `\n${why}` : ""}\n点一下查看说明`;
+  }
+  const lines = [
+    `仓库：${st.repoRoot || "?"}`,
+    `分支：${st.branch || "?"}${st.remote ? ` → ${st.remote}` : ""}`,
+    `上次拉取：${fmtSyncTime(st.lastPullAt)}`,
+    `上次推送：${fmtSyncTime(st.lastPushAt)}`,
+  ];
+  if (st.lastCommit) lines.push(`最新提交：${typeof st.lastCommit === "string" ? st.lastCommit : [st.lastCommit.sha?.slice(0, 7), st.lastCommit.message].filter(Boolean).join(" ")}`);
+  const dirty = st.dirtyFiles || [];
+  const pendingCount = typeof st.pendingChanges === "number" ? st.pendingChanges : dirty.length;
+  if (st.pendingChanges || dirty.length) {
+    lines.push(pendingCount ? `待推送：${pendingCount} 个文件` : "待推送：有待提交或推送的本地改动");
+    dirty.slice(0, 6).forEach((f) => lines.push(`  · ${typeof f === "string" ? f : f.path || JSON.stringify(f)}`));
+    if (dirty.length > 6) lines.push(`  · …还有 ${dirty.length - 6} 个`);
+  }
+  if (st.lastAction) lines.push(`最近操作：${typeof st.lastAction === "string" ? st.lastAction : [st.lastAction.kind || st.lastAction.type, st.lastAction.message, fmtSyncTime(st.lastAction.at)].filter(Boolean).join(" · ")}`);
+  if (st.lastError) lines.push(`错误：${st.lastError}`);
+  if (st.reason && st.state === "error") lines.push(st.reason);
+  lines.push("", "点击：先拉取远端，再推送本地改动");
+  return lines.join("\n");
+}
+
+function renderSyncPill() {
+  const pill = $("#syncPill");
+  if (!pill) return;
+  pill.hidden = !sync.available;
+  if (!sync.available) return;
+  const st = sync.status;
+  const s = syncState(st);
+  const n = typeof st?.pendingChanges === "number" ? st.pendingChanges : (st?.dirtyFiles?.length || 0);
+  pill.dataset.state = s;
+  $("#syncLabel").textContent = s === "pending" && n > 0 ? `待推送 ${n}` : SYNC_LABEL[s];
+  pill.title = syncTooltip(st);
+  pill.disabled = sync.busy;
+}
+
+async function syncNow() {
+  if (sync.busy) return;
+  if (!sync.status) await loadSyncStatus();
+  const st = sync.status;
+  if (!st) return toast("同步服务不可用");
+  if (!st.configured || st.enabled === false) {
+    const why = st.lastAction || st.reason;
+    return toast(`还没有配置 Git 同步${why ? `\n${why}` : ""}`);
+  }
+  sync.busy = true;
+  renderSyncPill();
+  const call = async (url) => {
+    const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", "X-OfferLib": "1" }, body: "{}" });
+    const data = await res.json().catch(() => ({}));
+    if (data.status && typeof data.status === "object") sync.status = data.status;
+    if (!res.ok || data.ok === false) throw new Error(data.message || data.error || `HTTP ${res.status}`);
+    return data;
+  };
+  try {
+    const pull = await call("/api/sync/pull");
+    const msgs = [];
+    if (pull.updated) {
+      msgs.push(`已拉取远端更新${pull.pulledCommits ? ` ${pull.pulledCommits} 个提交` : ""}${pull.merged ? "（已自动合并）" : ""}`);
+      await load({ silent: true, quiet: true });
+      reloadProjects({ quiet: true });
+    }
+    const after = sync.status || st;
+    let pushed = null;
+    if (after.pendingChanges > 0 || after.dirtyFiles?.length || after.state === "pending") {
+      pushed = await call("/api/sync/push");
+      if (pushed.pushed) msgs.push(`已推送本地改动${pushed.committed ? "（已提交）" : ""}${pushed.merged ? "，并合并了远端修改" : ""}`);
+      else if (pushed.message) msgs.push(pushed.message);
+      if (pushed.merged || (pushed.version && state.version && pushed.version.split("||")[0] !== state.version)) {
+        await load({ silent: true, quiet: true });
+      }
+    }
+    if (!msgs.length) msgs.push(pull.message || "已是最新，没有需要同步的改动");
+    toast("同步完成\n" + msgs.join("\n"));
+  } catch (e) {
+    toast(`同步失败：${e.message}`);
+  } finally {
+    sync.busy = false;
+    loadSyncStatus();
+  }
 }
 
 // 重新读取已经打开过的项目文档（文件变化或手动刷新时）
@@ -595,8 +731,9 @@ function renderDetail() {
     const proj = currentProject();
     const item = projItem();
     el.classList.toggle("recite", state.recite);
-    el.innerHTML = proj && item ? renderProjectPage(proj, item, projLayerIndex(item), state.recite) : welcomeView();
+    el.innerHTML = proj && item ? renderProjectPage(proj, item, projLayerIndex(item), state.recite, state.projWide) : welcomeView();
     decorateOutline(el);
+    document.querySelector(".layout").classList.toggle("wide", !!(state.projWide && item?.layers[0]?.kind === "html"));
     return;
   }
   el.classList.remove("recite");
@@ -1264,6 +1401,7 @@ async function submitCard({ allHit = false } = {}) {
     saveCard();
     await load({ silent: true, quiet: true });
     nextCard();
+    loadSyncStatus();
   } catch (e) {
     toast(`没有写入：${e.message}`);
   } finally {
@@ -1299,6 +1437,7 @@ async function undoCard() {
     renderList();
     renderDetail();
     toast(`已撤销 ${last.id} 的这次记录`);
+    loadSyncStatus();
   } catch (e) {
     toast(`撤销失败：${e.message}`);
   } finally {
@@ -2016,6 +2155,11 @@ function bind() {
         el?.scrollIntoView({ block: "start", behavior: "smooth" });
         return;
       }
+      if (t.closest("[data-html-wide]")) {
+        state.projWide = !state.projWide;
+        store.set("projWide", state.projWide);
+        return renderDetail();
+      }
       if (t.closest("[data-proj-home]")) return selectProjItem(currentProject()?.items[0]?.key);
       const hint = t.closest(".hint");
       if (hint && state.recite) return hint.classList.toggle("shown");
@@ -2109,6 +2253,7 @@ function bind() {
     load();
     reloadProjects({ quiet: true });
   });
+  $("#syncPill").addEventListener("click", syncNow);
   $("#autoRefresh").checked = store.get("auto", true);
   $("#autoRefresh").addEventListener("change", (e) => setAutoRefresh(e.target.checked));
   setAutoRefresh($("#autoRefresh").checked);
@@ -2252,14 +2397,17 @@ function applyTheme(t) {
 }
 
 document.documentElement.dataset.theme = THEMES.includes(store.get("theme")) ? store.get("theme") : "dark";
-bind();
 const initialHash = location.hash; // load() 渲染时可能清掉项目 hash，先记下来
-if (/^#(proj|doc)\//.test(initialHash)) state.view = "project";
-Promise.all([loadProjectList(), load({ silent: true }), loadGradeStatus(), loadAsrStatus()]).then(() => {
-  if (/^#(proj|doc)\//.test(initialHash)) {
-    if (location.hash !== initialHash) history.replaceState(null, "", initialHash);
-    return applyHash();
-  }
-  if (state.view === "project") return openProject(state.projectId || state.projectList[0]?.id, null, { updateHash: false });
-  applyHash();
-});
+if (!REDIRECT_TO_MOBILE) {
+  bind();
+  if (/^#(proj|doc)\//.test(initialHash)) state.view = "project";
+  loadSyncStatus();
+  Promise.all([loadProjectList(), load({ silent: true }), loadGradeStatus(), loadAsrStatus()]).then(() => {
+    if (/^#(proj|doc)\//.test(initialHash)) {
+      if (location.hash !== initialHash) history.replaceState(null, "", initialHash);
+      return applyHash();
+    }
+    if (state.view === "project") return openProject(state.projectId || state.projectList[0]?.id, null, { updateHash: false });
+    applyHash();
+  });
+}
