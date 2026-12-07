@@ -13,3 +13,8 @@ asr-vocab.json
 
 # 活动日志（导入 / 新题 / 首次批改的日期，本机状态）
 activity.json
+
+# 前端构建与依赖
+node_modules/
+dist/
+.vite/

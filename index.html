@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="description" content="OfferForge — 开源、本地优先的面试题库、项目深挖与 DiaryLens 成长日记工作台，数据存在你自己的 GitHub 私有仓库。" />
+    <meta name="theme-color" content="#0f141d" />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="OfferForge" />
+    <meta name="format-detection" content="telephone=no" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="icon" type="image/png" href="./icon.png" />
+    <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
+    <title>OfferForge · 求职与成长工作台</title>
+    <script>
+      // 首帧前应用主题，避免闪烁（与 src/core/settings.ts 的存储键一致）
+      try {
+        var s = JSON.parse(localStorage.getItem("offerforge.settings.v1") || "{}");
+        var t = (s.ui && s.ui.theme) || "auto";
+        if (t === "auto") t = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+        document.documentElement.dataset.theme = t;
+        if (s.ui && s.ui.fontScale) document.documentElement.style.setProperty("--font-scale", String(s.ui.fontScale));
+      } catch (e) {}
+    </script>
+  </head>
+  <body>
+    <div id="app">
+      <div class="boot-splash"><img src="./icon.png" alt="" width="56" height="56" /><span>OfferForge</span></div>
+    </div>
+    <noscript>OfferForge 需要启用 JavaScript。</noscript>
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>

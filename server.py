@@ -1,4 +1,4 @@
-"""OfferLib 本地服务：只读地提供两份 Markdown 题库和前端页面。
+"""OfferLib 本地服务：提供工作区文件、题库复习和前端页面。
 
 用法：
     python server.py            # 读取 config.json
@@ -45,17 +45,25 @@ CONFIG_PATH = ROOT / "config.json"
 SECRETS_PATH = ROOT / "secrets.json"
 
 DEFAULT_CONFIG = {
-    "notesDir": r"E:\study files\code\github\BaGU\笔记\真题",
-    "knowledgeFile": "真题-按知识点.md",
-    "postsFile": "真题-按帖子.md",
+    "notesDir": str(ROOT / "notes" / "questions"),
+    "knowledgeFile": "knowledge.md",
+    "postsFile": "posts.md",
     "port": 8765,
 }
 
 
 def load_config(args: argparse.Namespace) -> dict:
     config = dict(DEFAULT_CONFIG)
-    if CONFIG_PATH.exists():
-        config.update(json.loads(CONFIG_PATH.read_text(encoding="utf-8")))
+    for path in (CONFIG_PATH, CONFIG_PATH.with_name("config.example.json")):
+        try:
+            saved = json.loads(path.read_text(encoding="utf-8-sig"))
+            if isinstance(saved, dict):
+                config.update(saved)
+                if path != CONFIG_PATH and not Path(config["notesDir"]).is_absolute():
+                    config["notesDir"] = str(path.parent / config["notesDir"])
+                break
+        except (OSError, ValueError):
+            continue
     if args.notes:
         config["notesDir"] = args.notes
     if args.port:
@@ -902,15 +910,24 @@ ASSET_SKIP_DIRS = {"walkthrough", "node_modules", ".git"}
 class Projects:
     """读取 projects.json 里登记的项目学习文档（只读）。"""
 
-    def __init__(self) -> None:
-        self.items = []
-        if PROJECTS_PATH.exists():
-            self.items = json.loads(PROJECTS_PATH.read_text(encoding="utf-8"))
-        self.by_id = {p["id"]: p for p in self.items}
+    def __init__(self, items: list[dict] | None = None) -> None:
+        if items is None:
+            items = json.loads(PROJECTS_PATH.read_text(encoding="utf-8-sig")) if PROJECTS_PATH.exists() else []
+        self.items = items
+        self.by_id = {p["id"]: p for p in items}
 
     def md_files(self, project: dict) -> list[Path]:
         root = Path(project["root"])
-        return sorted(root.glob("*.md")) if root.is_dir() else []
+        if not root.is_dir():
+            return []
+        base = root.resolve()
+        files = set(root.glob("*.md"))
+        sources = [project.get(key) for key in ("layers", "sections")]
+        for source in (item for group in sources if isinstance(group, list) for item in group):
+            if isinstance(source, dict) and isinstance(source.get("file"), str):
+                files.add(root / source["file"])
+        return sorted(file for file in files if file.suffix.lower() == ".md" and file.is_file()
+                      and file.is_relative_to(root) and base in file.resolve().parents)
 
     def version(self) -> str:
         parts = []
@@ -933,7 +950,7 @@ class Projects:
         root = Path(project["root"])
         files, assets = {}, []
         for f in self.md_files(project):
-            files[f.name] = f.read_text(encoding="utf-8-sig")
+            files[f.relative_to(root).as_posix()] = f.read_text(encoding="utf-8-sig")
         if root.is_dir():
             for f in root.rglob("*"):
                 rel = f.relative_to(root)
@@ -966,8 +983,110 @@ class Projects:
         return target
 
 
+
+WORKSPACE_ROUTES = {"/api/workspace", "/api/file", "/api/list"}
+WORKSPACE_BODY_LIMIT = 32 * 1024 * 1024
+WINDOWS_DEVICE = re.compile(r"^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)", re.IGNORECASE)
+
+
+def workspace_path(root: Path, rel, allow_root: bool = False) -> Path:
+    if not isinstance(rel, str) or "\x00" in rel:
+        raise ReviewError(HTTPStatus.BAD_REQUEST, "无效的工作区路径")
+    if rel.startswith(("/", "\\")) or "\\" in rel or ":" in rel:
+        raise ReviewError(HTTPStatus.FORBIDDEN, "路径必须在工作区中")
+    parts = Path(rel).parts
+    if any(part in ("..",) or part.casefold() == ".git" or part.endswith((".", " "))
+           or WINDOWS_DEVICE.match(part) for part in parts):
+        raise ReviewError(HTTPStatus.FORBIDDEN, "路径必须在工作区中")
+    try:
+        target = root.joinpath(*parts).resolve()
+        resolved = target.relative_to(root)
+    except (OSError, RuntimeError, ValueError):
+        raise ReviewError(HTTPStatus.FORBIDDEN, "路径必须在工作区中")
+    if any(part.casefold() == ".git" for part in resolved.parts) or (target == root and not allow_root):
+        raise ReviewError(HTTPStatus.FORBIDDEN, "路径必须在工作区中")
+    return target
+
+
+def atomic_workspace_write(target: Path, data: bytes) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".offerlib-", suffix=".tmp", dir=target.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+        os.replace(tmp, target)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+
+
 def make_handler(library: Library, projects: Projects, writer: ReviewWriter, grader: Grader, asr: Asr,
                  activity: ActivityLog, git_sync: GitSyncManager, shutdown_fn):
+    repo_root = (git_sync.repo or library.notes_dir).resolve()
+
+    def manifest():
+        target = workspace_path(repo_root, "workspace.json")
+        if not target.is_file():
+            return None
+        value = json.loads(target.read_text(encoding="utf-8-sig"))
+        if not isinstance(value, dict):
+            raise ValueError("workspace.json 必须是 JSON 对象")
+        return value
+
+    def portable_path(value: str) -> str:
+        path = Path(value).resolve()
+        return path.relative_to(repo_root).as_posix() if path.is_relative_to(repo_root) else str(path)
+
+    def workspace():
+        config = manifest()
+        if config is not None:
+            return config
+        registered = [] if projects is None else [
+            dict(project, root=portable_path(project["root"]),
+                 **({"pages": [dict(page, file=portable_path(page["file"])) for page in project["pages"]]}
+                    if project.get("pages") else {}))
+            for project in projects.items
+        ]
+        return {
+            "schemaVersion": 1, "name": repo_root.name or "OfferForge",
+            "modules": {"questions": True, "projects": True, "diary": True},
+            "paths": {**{key: portable_path(path) for key, path in library.files.items()},
+                      "profiles": "profile/projects.json", "diaryState": "diary/lens-state.json",
+                      "diaryEntriesDir": "diary/entries", "activity": "meta/activity.json"},
+            "projects": registered,
+        }
+
+    def active_projects():
+        existing = {p["id"]: p for p in projects.items} if projects is not None else {}
+        try:
+            config = manifest()
+        except (OSError, ValueError, ReviewError):
+            return Projects(list(existing.values()))
+        registered = (config or {}).get("projects")
+        for item in registered if isinstance(registered, list) else []:
+            if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+                continue
+            legacy = existing.get(item["id"])
+            try:
+                root = Path(item.get("root", ""))
+                if root.is_absolute() and legacy and root.resolve() == Path(legacy["root"]).resolve():
+                    resolved = root.resolve()
+                else:
+                    resolved = workspace_path(repo_root, item.get("root"), allow_root=True)
+                pages = []
+                for page in item.get("pages") or []:
+                    file = Path(page["file"])
+                    if file.is_absolute() and legacy and any(
+                        file.resolve() == Path(entry["file"]).resolve() for entry in (legacy.get("pages") or [])
+                    ):
+                        absolute = file.resolve()
+                    else:
+                        absolute = workspace_path(repo_root, page["file"])
+                    pages.append(dict(page, file=str(absolute)))
+            except (KeyError, OSError, ReviewError, TypeError, ValueError):
+                continue
+            existing[item["id"]] = dict(item, root=str(resolved), pages=pages)
+        return Projects(list(existing.values()))
+
     class Handler(BaseHTTPRequestHandler):
         server_version = "OfferLib/1.0"
 
@@ -998,13 +1117,25 @@ def make_handler(library: Library, projects: Projects, writer: ReviewWriter, gra
             actions = {"/api/review": writer.append, "/api/review/undo": writer.undo, "/api/grade": None, "/api/summary/points": None}
             sync_actions = {"/api/sync/pull": git_sync.pull_latest, "/api/sync/push": git_sync.sync_push,
                             "/api/sync/flush": git_sync.sync_push}
-            if path not in actions and path not in sync_actions and path != "/api/shutdown" and not path.startswith("/api/asr/"):
+            if (path not in actions and path not in sync_actions and path not in {"/api/shutdown", "/api/workspace", "/api/file"}
+                    and not path.startswith("/api/asr/")):
                 return self.send_error(HTTPStatus.NOT_FOUND)
             # 防止其他网页跨站写入：要求自定义请求头（跨站请求会先被预检拦下），并核对 Origin
             origin = self.headers.get("Origin")
             host = self.headers.get("Host", "")
             if self.headers.get("X-OfferLib") != "1" or (origin and urlparse(origin).netloc != host):
-                return self.send_json_status(HTTPStatus.FORBIDDEN, {"error": "拒绝跨站写入"})
+                self.send_json_status(HTTPStatus.FORBIDDEN, {"error": "拒绝跨站写入"})
+                # Windows can reset the socket on close if a rejected request still has unread bytes.
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if 0 < length <= 64 * 1024:
+                        self.connection.settimeout(1)
+                        self.rfile.read(length)
+                except (OSError, ValueError):
+                    pass
+                return
+            if path in WORKSPACE_ROUTES:
+                return self.write_workspace(path)
             if path.startswith("/api/asr/"):
                 return self.handle_asr(path, {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items()})
             if path in sync_actions:
@@ -1039,6 +1170,77 @@ def make_handler(library: Library, projects: Projects, writer: ReviewWriter, gra
                 return self.send_json_status(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"写入失败：{e}"})
             return self.send_json({"ok": True, "version": library.version()})
 
+        def write_workspace(self, route: str) -> None:
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length > WORKSPACE_BODY_LIMIT:
+                    return self.send_json_status(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "工作区文件过大"})
+                if length <= 0:
+                    raise ValueError("请求体为空")
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                if not isinstance(body, dict):
+                    raise ValueError("请求体必须为 JSON 对象")
+                with git_sync.lock:
+                    if git_sync.stopped.is_set():
+                        return self.send_json_status(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "OfferLib 正在关闭"})
+                    if route == "/api/workspace":
+                        target = workspace_path(repo_root, "workspace.json")
+                        data = (json.dumps(body, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+                    else:
+                        target = workspace_path(repo_root, body.get("path"))
+                        if not isinstance(body.get("text"), str):
+                            raise ValueError("text 必须为字符串")
+                        data = body["text"].encode("utf-8")
+                        expected = body.get("expectedSha")
+                        if target.is_dir():
+                            raise ValueError("路径指向目录")
+                        if expected is not None and not isinstance(expected, str):
+                            raise ValueError("expectedSha 必须为字符串")
+                        if expected is not None:
+                            current = hashlib.sha256(target.read_bytes()).hexdigest() if target.is_file() else ""
+                            if current != expected:
+                                return self.send_json_status(HTTPStatus.CONFLICT, {"error": "文件已更新"})
+                    atomic_workspace_write(target, data)
+                    git_sync.notify_review_write()
+            except ReviewError as e:
+                return self.send_json_status(e.status, {"error": str(e)})
+            except ValueError as e:
+                return self.send_json_status(HTTPStatus.BAD_REQUEST, {"error": str(e)})
+            except OSError as e:
+                return self.send_json_status(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"写入失败：{e}"})
+            return self.send_json({"ok": True, "sha": hashlib.sha256(data).hexdigest(), "size": len(data)})
+
+        def read_workspace(self, route: str, query: dict) -> None:
+            try:
+                if route == "/api/workspace":
+                    return self.send_json(workspace())
+                rel = query.get("path", "" if route == "/api/list" else None)
+                target = workspace_path(repo_root, rel, allow_root=route == "/api/list")
+                if route == "/api/file" and target.is_file():
+                    data = target.read_bytes()
+                    return self.send_json({"path": Path(rel).as_posix(), "text": data.decode("utf-8"),
+                                           "sha": hashlib.sha256(data).hexdigest(), "size": len(data)})
+                if route == "/api/list" and target.is_dir():
+                    entries = []
+                    for child in sorted(target.iterdir(), key=lambda entry: entry.name.casefold()):
+                        path = (Path(rel) / child.name).as_posix()
+                        try:
+                            child = workspace_path(repo_root, path)
+                        except ReviewError:
+                            continue
+                        if child.is_dir():
+                            entries.append({"name": Path(path).name, "path": path, "type": "dir", "size": 0})
+                        elif child.is_file():
+                            entries.append({"name": Path(path).name, "path": path, "type": "file", "size": child.stat().st_size})
+                    return self.send_json({"entries": entries})
+                return self.send_json_status(HTTPStatus.NOT_FOUND, {"error": "找不到工作区文件"})
+            except ReviewError as e:
+                return self.send_json_status(e.status, {"error": str(e)})
+            except FileNotFoundError:
+                return self.send_json_status(HTTPStatus.NOT_FOUND, {"error": "找不到工作区文件"})
+            except (OSError, ValueError) as e:
+                return self.send_json_status(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"读取失败：{e}"})
+
         def handle_asr(self, path: str, query: dict) -> None:
             """录音会话：start（题目 + 得分点）→ 多次 chunk（16k 16bit 单声道 PCM 原始字节）→ stop 取最终文字。"""
             try:
@@ -1065,6 +1267,8 @@ def make_handler(library: Library, projects: Projects, writer: ReviewWriter, gra
             url = urlparse(self.path)
             path = unquote(url.path)
             query = {k: v[0] for k, v in parse_qs(url.query).items()}
+            if path in WORKSPACE_ROUTES:
+                return self.read_workspace(path, query)
             if path == "/api/data":
                 return self.send_json(library.snapshot())
             if path == "/api/grade/status":
@@ -1080,45 +1284,75 @@ def make_handler(library: Library, projects: Projects, writer: ReviewWriter, gra
             if path == "/api/version":
                 return self.send_json({"version": library.version() + "||" + projects.version()})
             if path == "/api/projects":
-                return self.send_json({"projects": projects.listing()})
+                return self.send_json({"projects": active_projects().listing()})
             if path == "/api/project":
-                data = projects.load(query.get("id", ""))
+                data = active_projects().load(query.get("id", ""))
                 if data is None:
                     return self.send_error(HTTPStatus.NOT_FOUND)
                 return self.send_json(data)
             if path == "/api/project-asset":
-                target = projects.asset(query.get("id", ""), query.get("path", ""))
+                project_id, rel = query.get("id", ""), query.get("path", "")
+                target = active_projects().asset(project_id, rel)
                 if target is None:
                     return self.send_error(HTTPStatus.NOT_FOUND)
-                return self.send_file(target, cache=True)
+                sandbox = target.suffix.lower() in {".html", ".svg"} and (
+                    projects is None or target != projects.asset(project_id, rel))
+                return self.send_file(target, cache=True, sandbox=sandbox)
             if path == "/api/project-page":
-                target = projects.page(query.get("id", ""), query.get("i", ""))
+                project_id, index = query.get("id", ""), query.get("i", "")
+                target = active_projects().page(project_id, index)
                 if target is None:
                     return self.send_error(HTTPStatus.NOT_FOUND)
-                return self.send_file(target)
+                legacy = projects.page(project_id, index) if projects is not None else None
+                return self.send_file(target, sandbox=legacy is None or target.resolve() != legacy.resolve())
+            if path == "/api" or path.startswith("/api/"):
+                return self.send_error(HTTPStatus.NOT_FOUND)
             self.serve_static(path)
 
         def serve_static(self, path: str) -> None:
-            if path == "/mobile":
+            if path in ("/mobile", "/legacy"):
                 self.send_response(HTTPStatus.FOUND)
-                self.send_header("Location", "/mobile/")
+                self.send_header("Location", path + "/")
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
-            rel = {"": "index.html", "/": "index.html", "/mobile/": "mobile/index.html"}.get(path, path.lstrip("/"))
-            target = (WEB_DIR / rel).resolve()
-            if WEB_DIR not in target.parents or not target.is_file():
-                self.send_error(HTTPStatus.NOT_FOUND)
-                return
+            dist = (ROOT / "dist").resolve()
+            legacy_root = WEB_DIR.resolve()
+            has_dist = (dist / "index.html").is_file()
+            root = dist if has_dist else legacy_root
+            if path.startswith("/legacy/"):
+                root = legacy_root
+                rel = path[len("/legacy/"):] or "index.html"
+            elif path.startswith("/mobile/"):
+                root = legacy_root
+                rel = path.lstrip("/")
+                if path == "/mobile/":
+                    rel += "index.html"
+            else:
+                rel = path.lstrip("/") or "index.html"
+            try:
+                target = workspace_path(root, rel)
+            except ReviewError:
+                return self.send_error(HTTPStatus.NOT_FOUND)
+            if not target.is_file():
+                if root != dist or Path(rel).suffix:
+                    return self.send_error(HTTPStatus.NOT_FOUND)
+                target = dist / "index.html"
+                return self.send_file(target, spa=True)
             self.send_file(target)
 
-        def send_file(self, target: Path, cache: bool = False) -> None:
+        def send_file(self, target: Path, cache: bool = False, sandbox: bool = False, spa: bool = False) -> None:
             body = target.read_bytes()
+            if spa and not re.search(rb"<base\b", body, flags=re.IGNORECASE):
+                # Vite's relative asset paths must resolve from the app root on nested routes.
+                body = re.sub(rb"<head\s*>", rb'\g<0><base href="/">', body, count=1, flags=re.IGNORECASE)
             ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
             if ctype.startswith("text/") or ctype in ("application/javascript",):
                 ctype += "; charset=utf-8"
             self.send_response(HTTPStatus.OK)
             self.send_header("Content-Type", ctype)
+            if sandbox:
+                self.send_header("Content-Security-Policy", "sandbox allow-scripts")
             self.send_header("Cache-Control", "max-age=300" if cache else "no-store")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()

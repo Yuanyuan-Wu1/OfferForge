@@ -1,0 +1,17 @@
+[
+  {
+    "id": "demo-backend",
+    "name": "Demo Backend Service",
+    "subtitle": "Example layered project docs",
+    "root": "./notes/projects/demo-backend",
+    "layout": "chapters",
+    "chapters": [
+      { "key": "0", "title": "Architecture Overview" },
+      { "key": "1", "title": "Core Request Flow" }
+    ],
+    "layers": [
+      { "label": "大纲自测", "file": "outline.md", "kind": "outline" },
+      { "label": "走读细节", "file": "walkthrough.md" }
+    ]
+  }
+]

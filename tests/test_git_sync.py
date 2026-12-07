@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -11,7 +13,8 @@ import unittest
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from urllib.parse import urlencode
 
 import server
 from git_sync import GitSyncManager, check_app_update, merge_knowledge_reviews
@@ -309,3 +312,147 @@ class GitSyncTests(unittest.TestCase):
         self.assertTrue(pushed["ok"] and pushed["pushed"], pushed)
         self.assertEqual(git(self.remote, "show", "HEAD:项目精讲/demo.html"), "<h1>hi</h1>\n")
         self.assertEqual(git(self.remote, "show", "HEAD:项目文档/doc.md"), "# doc\n")
+
+class WorkspaceTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.repo = self.root / "repository"
+        self.notes = self.repo / "questions"
+        self.notes.mkdir(parents=True)
+        self.library = server.Library(dict(notesDir=str(self.notes), knowledgeFile="knowledge.md", postsFile="posts.md"))
+        self.projects = server.Projects([{
+            "id": "legacy-project", "name": "Legacy", "layout": "chapters", "root": str(self.repo / "legacy-docs"),
+            "pages": [{"title": "Overview", "file": str(self.repo / "legacy-docs" / "index.html")}],
+        }])
+        self.manager = Mock(repo=self.repo, lock=threading.RLock(), stopped=threading.Event())
+        handler = server.make_handler(self.library, self.projects, server.ReviewWriter(self.library),
+                                      None, None, None, self.manager, None)
+        self.http = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self.thread = threading.Thread(target=self.http.serve_forever, daemon=True)
+        self.thread.start()
+        self.addCleanup(self.http.server_close)
+        self.addCleanup(self.thread.join, 5)
+        self.addCleanup(self.http.shutdown)
+
+    def request(self, method, path, data=None, authorized=True, origin=None):
+        connection = HTTPConnection(*self.http.server_address, timeout=5)
+        headers = {"X-OfferLib": "1"} if authorized else {}
+        if origin:
+            headers["Origin"] = origin
+        try:
+            connection.request(method, path, body=json.dumps(data).encode("utf-8") if data is not None else None,
+                               headers=headers)
+            result = connection.getresponse()
+            content = result.read()
+            if result.getheader("Content-Type", "").startswith("application/json"):
+                content = json.loads(content)
+            return result.status, content
+        finally:
+            connection.close()
+
+    def get_path(self, route, path):
+        return self.request("GET", route + "?" + urlencode({"path": path}))
+
+    def test_workspace_defaults_and_round_trip(self):
+        status, config = self.request("GET", "/api/workspace")
+        self.assertEqual(status, 200)
+        self.assertEqual(config["schemaVersion"], 1)
+        self.assertEqual(config["paths"]["knowledge"], "questions/knowledge.md")
+        self.assertEqual(config["projects"][0]["root"], "legacy-docs")
+        self.assertEqual(config["projects"][0]["pages"][0]["file"], "legacy-docs/index.html")
+        config["name"] = "A shared workspace"
+        self.assertEqual(self.request("POST", "/api/workspace", config, authorized=False)[0], 403)
+        self.assertEqual(self.request("POST", "/api/workspace", config, origin="https://example.invalid")[0], 403)
+        self.assertEqual(self.request("POST", "/api/workspace", config)[0], 200)
+        self.assertEqual(self.request("GET", "/api/workspace"), (200, config))
+        self.assertEqual(json.loads((self.repo / "workspace.json").read_text(encoding="utf-8")), config)
+        self.manager.notify_review_write.assert_called_once()
+
+    def test_file_round_trip_sha_and_directory_listing(self):
+        path = "questions/中文.md"
+        text = "\ufeff# 题库\r\n第二行\r\n"
+        raw = text.encode("utf-8")
+        self.assertEqual(self.get_path("/api/file", path)[0], 404)
+        status, result = self.request("POST", "/api/file", {"path": path, "text": text, "expectedSha": ""})
+        sha = hashlib.sha256(raw).hexdigest()
+        self.assertEqual((status, result), (200, {"ok": True, "sha": sha, "size": len(raw)}))
+        self.assertEqual((self.repo / path).read_bytes(), raw)
+        self.assertEqual(self.get_path("/api/file", path), (200, {"path": path, "text": text, "sha": sha, "size": len(raw)}))
+        self.assertEqual(self.request("POST", "/api/file", {"path": path, "text": "stale", "expectedSha": ""})[0], 409)
+        self.assertEqual(self.get_path("/api/list", "questions"), (200, {
+            "entries": [{"name": "中文.md", "path": path, "type": "file", "size": len(raw)}],
+        }))
+        self.assertEqual(self.request("GET", "/api/list")[1]["entries"][0]["type"], "dir")
+        self.assertEqual(self.get_path("/api/list", "missing")[0], 404)
+        self.manager.notify_review_write.assert_called_once()
+
+    def test_traversal_and_unmarked_writes_are_rejected(self):
+        outside = self.root / "outside.md"
+        write(outside, "outside")
+        for path in ("../outside.md", "questions/../../outside.md", str(outside), "questions\\..\\..\\outside.md",
+                     ".git/config", "questions/notes.md:stream", "questions/NUL"):
+            with self.subTest(path=path):
+                self.assertIn(self.get_path("/api/file", path)[0], (400, 403))
+                self.assertIn(self.get_path("/api/list", path)[0], (400, 403))
+                self.assertIn(self.request("POST", "/api/file", {"path": path, "text": "overwritten"})[0], (400, 403))
+        self.assertEqual(self.request("POST", "/api/file", {"path": "new.md", "text": ""}, authorized=False)[0], 403)
+        self.assertEqual(outside.read_text(), "outside")
+        self.manager.notify_review_write.assert_not_called()
+
+    def test_symlink_cannot_leave_workspace(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        write(outside / "data.md", "outside")
+        try:
+            (self.repo / "link").symlink_to(outside, target_is_directory=True)
+        except OSError:
+            if os.name != "nt":
+                raise
+            # Junctions exercise the same resolved-path boundary without Windows symlink privileges.
+            subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(self.repo / "link"), str(outside)],
+                           check=True, capture_output=True, timeout=5)
+        self.assertEqual(self.get_path("/api/file", "link/data.md")[0], 403)
+        self.assertEqual(self.request("POST", "/api/file", {"path": "link/data.md", "text": "bad"})[0], 403)
+        self.assertNotIn("link", [entry["name"] for entry in self.request("GET", "/api/list")[1]["entries"]])
+
+    def test_projects_registered_in_workspace_are_served(self):
+        folder = self.repo / "project"
+        (folder / "docs").mkdir(parents=True)
+        write(folder / "docs" / "outline.md", "## 1. Inventory")
+        write(folder / "demo.html", "<title>Demo</title>")
+        workspace_project = {"id": "new", "name": "New", "layout": "chapters", "root": "project",
+                             "layers": [{"label": "Outline", "file": "docs/outline.md"}],
+                             "pages": [{"title": "Demo", "file": "project/demo.html"}]}
+        self.assertEqual(self.request("POST", "/api/workspace", {"projects": [workspace_project]})[0], 200)
+        self.assertEqual(self.request("GET", "/api/project?id=new")[1]["files"], {"docs/outline.md": "## 1. Inventory"})
+        self.assertEqual(self.request("GET", "/api/project-page?id=new&i=0"), (200, b"<title>Demo</title>"))
+        self.assertEqual(self.request("GET", "/api/project-asset?id=new&path=demo.html"), (200, b"<title>Demo</title>"))
+        self.assertEqual(self.request("GET", "/api/project-asset?id=new&path=../workspace.json")[0], 404)
+
+    def test_static_serves_dist_routes_and_legacy(self):
+        dist, web = self.root / "dist", self.root / "web"
+        dist.mkdir()
+        (web / "mobile").mkdir(parents=True)
+        write(web / "index.html", "<title>Legacy</title>")
+        write(web / "mobile" / "index.html", "<title>Mobile</title>")
+        with patch.object(server, "ROOT", self.root), patch.object(server, "WEB_DIR", web):
+            self.assertEqual(self.request("GET", "/"), (200, b"<title>Legacy</title>"))
+            self.assertEqual(self.request("GET", "/legacy/"), (200, b"<title>Legacy</title>"))
+            write(dist / "index.html", "<head><title>OfferForge</title></head>")
+            self.assertEqual(self.request("GET", "/"), (200, b"<head><title>OfferForge</title></head>"))
+            self.assertEqual(self.request("GET", "/diary/day"), (200, b'<head><base href="/"><title>OfferForge</title></head>'))
+            self.assertEqual(self.request("GET", "/mobile/"), (200, b"<title>Mobile</title>"))
+            self.assertEqual(self.request("GET", "/api/missing")[0], 404)
+            self.assertEqual(self.request("GET", "/missing.js")[0], 404)
+
+    def test_config_falls_back_to_example_then_defaults(self):
+        config_path = self.root / "config.json"
+        with patch.object(server, "CONFIG_PATH", config_path):
+            args = argparse.Namespace(notes=None, port=None)
+            self.assertEqual(server.load_config(args), server.DEFAULT_CONFIG)
+            write(self.root / "config.example.json", '{"notesDir": "notes", "port": 4321}')
+            config = server.load_config(args)
+            self.assertEqual(config["port"], 4321)
+            self.assertEqual(Path(config["notesDir"]), self.root / "notes")
