@@ -1,4 +1,4 @@
-"""OfferLib 本地服务：提供工作区文件、题库复习和前端页面。
+"""OfferForge 本地伴侣服务：提供工作区文件、题库复习、Git 自动同步和前端页面。
 
 用法：
     python server.py            # 读取 config.json
@@ -1088,7 +1088,7 @@ def make_handler(library: Library, projects: Projects, writer: ReviewWriter, gra
         return Projects(list(existing.values()))
 
     class Handler(BaseHTTPRequestHandler):
-        server_version = "OfferLib/1.0"
+        server_version = "OfferForge/1.0"
 
         def log_message(self, fmt: str, *args) -> None:  # 只记录错误，避免轮询刷屏
             if args and str(args[1]).startswith(("4", "5")):
@@ -1123,7 +1123,7 @@ def make_handler(library: Library, projects: Projects, writer: ReviewWriter, gra
             # 防止其他网页跨站写入：要求自定义请求头（跨站请求会先被预检拦下），并核对 Origin
             origin = self.headers.get("Origin")
             host = self.headers.get("Host", "")
-            if self.headers.get("X-OfferLib") != "1" or (origin and urlparse(origin).netloc != host):
+            if self.headers.get("X-OfferForge") != "1" and self.headers.get("X-OfferLib") != "1" or (origin and urlparse(origin).netloc != host):
                 self.send_json_status(HTTPStatus.FORBIDDEN, {"error": "拒绝跨站写入"})
                 # Windows can reset the socket on close if a rejected request still has unread bytes.
                 try:
@@ -1157,7 +1157,7 @@ def make_handler(library: Library, projects: Projects, writer: ReviewWriter, gra
                     return self.send_json(grader.knowledge_list(body))
                 with git_sync.lock:
                     if git_sync.stopped.is_set():
-                        return self.send_json_status(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "OfferLib 正在关闭"})
+                        return self.send_json_status(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "OfferForge 正在关闭"})
                     actions[path](body)
                     git_sync.notify_review_write()
             except GradeError as e:
@@ -1182,7 +1182,7 @@ def make_handler(library: Library, projects: Projects, writer: ReviewWriter, gra
                     raise ValueError("请求体必须为 JSON 对象")
                 with git_sync.lock:
                     if git_sync.stopped.is_set():
-                        return self.send_json_status(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "OfferLib 正在关闭"})
+                        return self.send_json_status(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "OfferForge 正在关闭"})
                     if route == "/api/workspace":
                         target = workspace_path(repo_root, "workspace.json")
                         data = (json.dumps(body, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
@@ -1278,7 +1278,7 @@ def make_handler(library: Library, projects: Projects, writer: ReviewWriter, gra
             if path == "/api/asr/status":
                 return self.send_json(asr.status())
             if path == "/api/health":
-                return self.send_json({"app": "OfferLib", "pid": os.getpid()})
+                return self.send_json({"app": "OfferForge", "legacyApp": "OfferLib", "pid": os.getpid()})
             if path == "/api/sync/status":
                 return self.send_json(git_sync.status())
             if path == "/api/version":
@@ -1362,7 +1362,7 @@ def make_handler(library: Library, projects: Projects, writer: ReviewWriter, gra
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="OfferLib 本地题库浏览服务")
+    parser = argparse.ArgumentParser(description="OfferForge 本地伴侣服务")
     parser.add_argument("--notes", help="笔记目录（覆盖 config.json 的 notesDir）")
     parser.add_argument("--port", type=int, help="端口（覆盖 config.json 的 port）")
     parser.add_argument("--open", action="store_true", help="启动后自动打开浏览器")
@@ -1400,10 +1400,10 @@ def main() -> None:
                                ActivityLog(library), git_sync, shutdown)
         server = ThreadingHTTPServer(("127.0.0.1", int(config["port"])), handler)
     except OSError as e:
-        print(f"[错误] 端口 {config['port']} 已被占用（OfferLib 可能已在运行）：{e}")
+        print(f"[错误] 端口 {config['port']} 已被占用（OfferForge 可能已在运行）：{e}")
         sys.exit(1)
     url = f"http://127.0.0.1:{config['port']}/"
-    print(f"OfferLib 已启动：{url}")
+    print(f"OfferForge 已启动：{url}")
     print(f"笔记目录：{library.notes_dir}")
     print("按 Ctrl+C 停止。")
     try:

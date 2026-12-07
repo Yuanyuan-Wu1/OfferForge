@@ -23,7 +23,7 @@ const THEMES: Array<[ThemeId, string, string[]]> = [
 const MODES: Array<[StorageMode, string, string, string]> = [
   ["demo", "🧪", "演示模式", "内置示例数据，保存在本机浏览器，随时可重置"],
   ["github", "🔐", "GitHub 私有仓库", "数据存在你自己的私有仓库，手机电脑通过 GitHub API 同步"],
-  ["local", "🖥️", "本地伴侣", "配合本机 OfferLib 服务读写本地仓库，自动 Git 同步"],
+  ["local", "🖥️", "本地伴侣", "配合本机 OfferForge 服务读写本地仓库，自动 Git 同步"],
 ];
 
 function profileFormHTML(p: ProjectProfile): string {

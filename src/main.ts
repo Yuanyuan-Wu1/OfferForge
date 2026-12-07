@@ -58,7 +58,7 @@ async function detectCompanion(base = ""): Promise<boolean> {
     const res = await fetch(base.replace(/\/+$/, "") + "/api/health", { cache: "no-store", signal: AbortSignal.timeout(1500) });
     if (!res.ok) return false;
     const data = await res.json() as { app?: string };
-    return data?.app === "OfferLib";
+    return data?.app === "OfferForge" || data?.app === "OfferLib";
   } catch {
     return false;
   }
@@ -390,7 +390,7 @@ function renderBanner(): void {
   const mode = effectiveSettings(state.settings).storageMode;
   let html = "";
   if (mode === "demo" && state.companionDetected && dismissed !== "companion") {
-    html = `<div class="onboard-banner" data-banner="companion"><span>🖥️ 检测到本机 OfferLib 本地伴侣</span>
+    html = `<div class="onboard-banner" data-banner="companion"><span>🖥️ 检测到本机 OfferForge 本地伴侣</span>
       <button class="link-btn" data-banner-act="use-local">切换到本地伴侣模式 →</button>
       <button class="icon-btn sm" data-banner-close aria-label="关闭">×</button></div>`;
   } else if (mode === "demo" && dismissed !== "demo") {

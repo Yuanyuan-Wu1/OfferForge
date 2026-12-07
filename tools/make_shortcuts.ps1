@@ -1,4 +1,4 @@
-﻿# 生成 OfferLib 快捷方式（项目目录 + 开始菜单），并写入 AppUserModelID，
+﻿# 生成 OfferForge 快捷方式（项目目录 + 开始菜单），并写入 AppUserModelID，
 # 让任务栏上固定的图标和 Edge 应用窗口合并成同一个按钮。
 #
 #   powershell -ExecutionPolicy Bypass -File tools\make_shortcuts.ps1
@@ -7,7 +7,7 @@
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
-$appId = "OfferLib.App"   # 与 launcher.pyw 里的 APP_ID 保持一致
+$appId = "OfferForge.App"   # 与 launcher.pyw 里的 APP_ID 保持一致
 $icon = Join-Path $root "assets\offerlib-cards.ico"
 $launcher = Join-Path $root "launcher.pyw"
 
@@ -85,13 +85,13 @@ public static class ShortcutMaker {
 "@
 
 $startMenu = [Environment]::GetFolderPath("Programs")
-$open = @{ args = "`"$launcher`""; desc = "打开 OfferLib 面经题库"; id = $appId }
-$stop = @{ args = "`"$launcher`" --stop"; desc = "停止 OfferLib 后台服务"; id = "OfferLib.Stop" }
+$open = @{ args = "`"$launcher`""; desc = "打开 OfferForge 求职与成长工作台"; id = $appId }
+$stop = @{ args = "`"$launcher`" --stop"; desc = "停止 OfferForge 后台服务"; id = "OfferForge.Stop" }
 
 foreach ($item in @(
-    @{ path = Join-Path $root "OfferLib.lnk"; cfg = $open },
-    @{ path = Join-Path $startMenu "OfferLib.lnk"; cfg = $open },
-    @{ path = Join-Path $root "停止 OfferLib.lnk"; cfg = $stop })) {
+    @{ path = Join-Path $root "OfferForge.lnk"; cfg = $open },
+    @{ path = Join-Path $startMenu "OfferForge.lnk"; cfg = $open },
+    @{ path = Join-Path $root "停止 OfferForge.lnk"; cfg = $stop })) {
   [ShortcutMaker]::Create($item.path, $pyw, $item.cfg.args, $root, $icon, $item.cfg.desc, $item.cfg.id)
   Write-Host "已生成 $($item.path)"
 }

@@ -1,4 +1,4 @@
-"""OfferLib 启动器（用 pythonw 运行，不弹黑窗口）。
+"""OfferForge 启动器（用 pythonw 运行，不弹黑窗口）。
 
     pythonw launcher.pyw          服务没在跑就后台启动，然后用 Edge 应用窗口打开
     pythonw launcher.pyw --stop   停止后台服务
@@ -47,7 +47,7 @@ def message(text: str, error: bool = False) -> None:
     try:
         import ctypes
 
-        ctypes.windll.user32.MessageBoxW(None, text, "OfferLib", 0x10 if error else 0x40)
+        ctypes.windll.user32.MessageBoxW(None, text, "OfferForge", 0x10 if error else 0x40)
     except Exception:  # 非 Windows 时退回打印
         print(text)
 
@@ -57,7 +57,7 @@ def health() -> str:
     try:
         with urllib.request.urlopen(BASE + "/api/health", timeout=1) as r:
             data = json.loads(r.read())
-            if data.get("app") == "OfferLib":
+            if data.get("app") in ("OfferForge", "OfferLib"):
                 health.pid = data.get("pid")
                 return "ok"
             return "other"
@@ -124,8 +124,8 @@ def find_edge() -> str | None:
 # ---------- 任务栏合并 ----------
 # Edge 的 --app 窗口没有自己的 AppUserModelID，任务栏会把它和固定的快捷方式分成两个按钮。
 # 给窗口打上与快捷方式相同的 ID（见 tools/make_shortcuts.ps1），两者就合成一个按钮。
-APP_ID = "OfferLib.App"
-WINDOW_TITLE = "OfferLib"
+APP_ID = "OfferForge.App"
+WINDOW_TITLE = "OfferForge"
 ICON_PATH = ROOT / "assets" / "offerlib-cards.ico"
 
 
@@ -150,7 +150,7 @@ def find_app_windows() -> list[int]:
         user32.GetClassNameW(hwnd, cls, 64)
         title = ctypes.create_unicode_buffer(256)
         user32.GetWindowTextW(hwnd, title, 256)
-        if cls.value.startswith("Chrome_WidgetWin") and title.value.startswith(WINDOW_TITLE):
+        if cls.value.startswith("Chrome_WidgetWin") and title.value.startswith((WINDOW_TITLE, "OfferLib")):
             found.append(hwnd)
         return True
 
@@ -193,7 +193,7 @@ def tag_window(hwnd: int) -> bool:
     props = [  # 先写重新启动信息，最后写 ID
         (2, f'"{pyw if pyw.exists() else sys.executable}" "{ROOT / "launcher.pyw"}"'),  # RelaunchCommand
         (3, f"{ICON_PATH},0"),  # RelaunchIconResource
-        (4, "OfferLib"),  # RelaunchDisplayNameResource
+        (4, "OfferForge"),  # RelaunchDisplayNameResource
         (5, APP_ID),  # ID
     ]
     ok = True
@@ -306,7 +306,7 @@ class WindowShowHook:
         title = c.create_unicode_buffer(256)
         u.GetWindowTextW(hwnd, title, 256)
         # 页面标题加载前，Edge 会先用地址当标题
-        return title.value.startswith(WINDOW_TITLE) or f"127.0.0.1:{port()}" in title.value
+        return title.value.startswith((WINDOW_TITLE, "OfferLib")) or f"127.0.0.1:{port()}" in title.value
 
     def __enter__(self):
         c, w = self.ctypes, self.wintypes
@@ -353,7 +353,7 @@ def launch() -> None:
     state = health()
     if state == "other":
         message(
-            f"端口 {port()} 被其他程序占用（可能是旧版 OfferLib 的命令行窗口）。\n"
+            f"端口 {port()} 被其他程序占用（可能是旧版 OfferForge/OfferLib 的命令行窗口）。\n"
             "关掉它后再点一次快捷方式；或在 config.json 里换一个 port。",
             error=True,
         )
@@ -364,14 +364,14 @@ def launch() -> None:
         sync = read_config().get("sync") or {}
         app_update = check_app_update(ROOT) if sync.get("checkAppUpdate", True) else None
         if not start_server(app_update):
-            message(f"OfferLib 服务没能启动，请查看日志：\n{LOG_DIR / 'server.log'}", error=True)
+            message(f"OfferForge 服务没能启动，请查看日志：\n{LOG_DIR / 'server.log'}", error=True)
             return
     open_window()
 
 
 def stop() -> None:
     if health() != "ok" or not health.pid:
-        message("OfferLib 服务没有在运行。")
+        message("OfferForge 服务没有在运行。")
         return
     pid = int(health.pid)
     result = post("/api/shutdown", timeout=15)
@@ -380,7 +380,7 @@ def stop() -> None:
         state = health()
         if state == "down":
             detail = f"\n{result['message']}" if result.get("message") else ""
-            message("OfferLib 服务已停止。" + detail)
+            message("OfferForge 服务已停止。" + detail)
             return
         if state != "ok" or health.pid != pid:
             return
@@ -390,7 +390,7 @@ def stop() -> None:
     else:
         os.kill(pid, 15)
     time.sleep(0.5)
-    message("OfferLib 服务已停止。" if health() == "down" else "停止失败，请在任务管理器里结束 pythonw.exe。", error=health() != "down")
+    message("OfferForge 服务已停止。" if health() == "down" else "停止失败，请在任务管理器里结束 pythonw.exe。", error=health() != "down")
 
 
 if __name__ == "__main__":
