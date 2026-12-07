@@ -2,7 +2,7 @@
 // 策略：HTML / JS / CSS / manifest 网络优先（Cloudflare Pages 一发布，联网时立刻拿到新版），离线时回退缓存；
 // 图片缓存优先。永不缓存 api.github.com 与本地服务的 /api/*（题库数据由 mobile.js 自己存在 localStorage）。
 
-const VERSION = "offerlib-shell-v1";
+const VERSION = "offerlib-shell-v2";
 const SHELL = [
   "/mobile/",
   "/mobile/index.html",

@@ -1071,7 +1071,7 @@ function onClick(e) {
     const id = decodeURIComponent(qref.getAttribute("href").replace(/^#q\//, ""));
     return openQuestion(id);
   }
-  const tabBtn = e.target.closest("[data-tab]");
+  const tabBtn = e.target.closest("#tabs [data-tab]");
   if (tabBtn) {
     if (tabBtn.dataset.tab === "browse" && S.tab === "browse" && S.browse.detail) {
       S.browse.detail = null;
