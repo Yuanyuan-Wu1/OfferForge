@@ -1,6 +1,7 @@
 import "./styles/tokens.css";
 import "./styles/app.css";
 import "./styles/diary.css";
+import "./styles/theme-neon.css";
 
 import {
   applyReviewOpsToMarkdown, buildLibraryTree, cacheFolderForOffline, compactPendingOps, createStorageAdapter, DEFAULT_PROFILES_DATA,

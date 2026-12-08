@@ -3,7 +3,7 @@
 export type DateStr = string; // YYYY-MM-DD
 export type QuestionStatus = "✅" | "🟡" | "❌" | "⏳" | "⏸" | "📝";
 export type GradedStatus = "✅" | "🟡" | "❌";
-export type ThemeId = "auto" | "dark" | "navy" | "light" | "border" | "border-dark";
+export type ThemeId = "auto" | "dark" | "navy" | "light" | "border" | "border-dark" | "neon";
 export type StorageMode = "github" | "local" | "demo";
 
 /* ───── 工作台配置（存在用户私有库 workspace.json） ───── */

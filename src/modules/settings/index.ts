@@ -18,6 +18,7 @@ const THEMES: Array<[ThemeId, string, string[]]> = [
   ["light", "浅色", ["#f6f7f9", "#ffffff", "#2563eb"]],
   ["border", "线框浅色", ["#fbfaf7", "#ffffff", "#111111"]],
   ["border-dark", "线框深色", ["#0c0c0c", "#141414", "#f5f5f5"]],
+  ["neon", "街区霓虹", ["#0a0a0a", "#1f1f1f", "#c8f000"]],
 ];
 
 const MODES: Array<[StorageMode, string, string, string]> = [

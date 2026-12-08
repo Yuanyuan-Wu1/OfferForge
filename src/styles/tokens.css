@@ -197,6 +197,40 @@
   --heat-0: #1e1e1e; --heat-1: #4a3a12; --heat-2: #8a6514; --heat-3: #d99a12; --heat-4: #ffc84a;
 }
 
+/* ───── 街区霓虹：黑底 + 荧光黄绿，棋盘/斜纹纹理（纹理与按钮样式见 theme-neon.css） ───── */
+:root[data-theme="neon"] {
+  color-scheme: dark;
+  --bg: #0a0a0a;
+  --bg-2: #111111;
+  --surface: #161616;
+  --surface-2: #1f1f1f;
+  --surface-3: #2a2a2a;
+  --border: #2e2e2e;
+  --border-strong: #454545;
+  --text: #f2f2f2;
+  --text-2: #bdbdbd;
+  --text-3: #858585;
+  --accent: #c8f000;
+  --accent-2: #fe427e;
+  --accent-soft: rgba(200, 240, 0, .12);
+  --on-accent: #0a0a0a;
+  --ok: #3ddc4a;
+  --warn: #ffc300;
+  --bad: #ff4d2e;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, .5);
+  --shadow: 0 12px 32px rgba(0, 0, 0, .6);
+  --glass: rgba(14, 14, 14, .86);
+  --scrim: rgba(0, 0, 0, .7);
+  --code-bg: #0d0d0d;
+  --focus: 0 0 0 3px rgba(200, 240, 0, .4);
+  --radius-sm: 8px;
+  --radius: 12px;
+  --radius-lg: 18px;
+  --ease: cubic-bezier(1, 0, .5, 1);
+  --heat-0: #1c1c1c; --heat-1: #34420a; --heat-2: #5f7a00; --heat-3: #96bf00; --heat-4: #e4ff3a;
+  --st-todo: #2eb6ff; --st-code: #fe427e;
+}
+
 @media (max-width: 959.98px) {
   :root { --pad: 12px; --gap: 12px; }
 }
