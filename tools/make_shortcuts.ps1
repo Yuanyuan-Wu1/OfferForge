@@ -8,7 +8,7 @@
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $appId = "OfferForge.App"   # 与 launcher.pyw 里的 APP_ID 保持一致
-$icon = Join-Path $root "assets\offerlib-cards.ico"
+$icon = Join-Path $root "assets\offerforge.ico"
 $launcher = Join-Path $root "launcher.pyw"
 
 $pyw = (Get-Command pythonw.exe -ErrorAction SilentlyContinue).Source

@@ -1,6 +1,7 @@
 {
   "name": "offerforge",
   "private": true,
+  "license": "MIT",
   "version": "1.0.0",
   "type": "module",
   "description": "OfferForge — Local-first open-source interview prep, project deep-dive & DiaryLens growth workspace backed by your private GitHub repo.",

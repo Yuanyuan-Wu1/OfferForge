@@ -126,7 +126,7 @@ def find_edge() -> str | None:
 # 给窗口打上与快捷方式相同的 ID（见 tools/make_shortcuts.ps1），两者就合成一个按钮。
 APP_ID = "OfferForge.App"
 WINDOW_TITLE = "OfferForge"
-ICON_PATH = ROOT / "assets" / "offerlib-cards.ico"
+ICON_PATH = ROOT / "assets" / "offerforge.ico"
 
 
 def _win32():
