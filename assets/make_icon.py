@@ -3,7 +3,7 @@
     python assets/make_icon.py
     python assets/make_icon.py --pwa-only
 
-输出 assets/offerlib-cards.ico（快捷方式用）、assets/offerlib.png 和 web/icon.png（网页 favicon）。
+输出 assets/offerlib-cards.ico（快捷方式用）、assets/offerlib.png 和 public/ 下的网页/PWA 图标。
 """
 
 import argparse
@@ -81,7 +81,7 @@ def build() -> Image.Image:
 def save_desktop(big: Image.Image) -> None:
     big.save(HERE / "offerlib-cards.ico", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
     big.resize((256, 256), Image.LANCZOS).save(HERE / "offerlib.png")
-    big.resize((128, 128), Image.LANCZOS).save(HERE.parent / "web" / "icon.png")
+    big.resize((128, 128), Image.LANCZOS).save(HERE.parent / "public" / "icon.png")
     # 预览：各尺寸并排（深浅两种底）
     sizes = [256, 64, 48, 32, 24, 16]
     preview = Image.new("RGBA", (sum(sizes) + 20 * len(sizes) + 20, 2 * 256 + 60), (255, 255, 255, 255))
@@ -100,13 +100,13 @@ if __name__ == "__main__":
     parser.add_argument("--pwa-only", action="store_true")
     args = parser.parse_args()
     big = build()
-    mobile = HERE.parent / "web" / "mobile"
-    mobile.mkdir(parents=True, exist_ok=True)
+    public_dir = HERE.parent / "public"
+    public_dir.mkdir(parents=True, exist_ok=True)
     for size in (192, 512):
-        big.resize((size, size), Image.LANCZOS).save(mobile / f"icon-{size}.png")
+        big.resize((size, size), Image.LANCZOS).save(public_dir / f"icon-{size}.png")
     apple = Image.new("RGBA", big.size, "#1e3a8a")
     apple.alpha_composite(big)
-    apple.convert("RGB").resize((180, 180), Image.LANCZOS).save(mobile / "apple-touch-icon.png")
+    apple.convert("RGB").resize((180, 180), Image.LANCZOS).save(public_dir / "apple-touch-icon.png")
     if not args.pwa_only:
         save_desktop(big)
     print("ok")
