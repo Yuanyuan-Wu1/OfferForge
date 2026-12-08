@@ -23,7 +23,7 @@ export function slug(text: string) {
     .replace(/\s/g, "-");
 }
 
-export function inline(text: string) {
+export function inline(text: string, resolve = linkResolver) {
   const codes: string[] = [];
   let s = text.replace(/`([^`]+)`/g, (_, c) => {
     codes.push(`<code>${esc(c)}</code>`);
@@ -32,7 +32,7 @@ export function inline(text: string) {
   s = esc(s);
   s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, href) => {
     const raw = href.replace(/&amp;/g, "&");
-    const r = linkResolver(raw);
+    const r = resolve(raw);
     const target = r.href.replace(/[\u0000-\u0020]+/g, "");
     if (/^[a-z][a-z\d+.-]*:/i.test(target) && !/^(?:https?|mailto|tel|blob):/i.test(target)) return label;
     if (r.internal) return `<a href="${esc(r.href)}" class="qref">${label}</a>`;
@@ -48,7 +48,7 @@ export function inline(text: string) {
 const indentOf = (line: string) => (line.match(/^ */)?.[0] ?? "").length;
 const LIST_RE = /^( *)([-*+]|\d+[.)])\s+(.*)$/;
 const isBlank = (l: string) => /^\s*$/.test(l);
-const isFence = (l: string) => /^\s*```/.test(l);
+const fence = (l: string) => l.match(/^\s*(`{3,}|~{3,})(.*)$/);
 const isTableSep = (l: string) => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(l);
 
 function dedent(lines: string[]) {
@@ -66,7 +66,7 @@ function splitRow(line: string) {
 
 function isBlockStart(line: string) {
   return (
-    isFence(line) ||
+    fence(line) ||
     /^ {0,3}#{1,6}\s/.test(line) ||
     /^ {0,3}>/.test(line) ||
     /^ {0,3}(-{3,}|\*{3,})\s*$/.test(line) ||
@@ -74,12 +74,13 @@ function isBlockStart(line: string) {
   );
 }
 
-export function render(src: string) {
+export function render(src: string, resolve = linkResolver) {
   const lines = src.replace(/\t/g, "    ").replace(/\r/g, "").split("\n");
-  return renderLines(dedent(lines));
+  return renderLines(dedent(lines), resolve);
 }
 
-function renderLines(lines: string[]): string {
+function renderLines(lines: string[], resolve: typeof linkResolver): string {
+  const format = (line: string) => inline(line, resolve);
   let out = "";
   let i = 0;
   while (i < lines.length) {
@@ -89,12 +90,15 @@ function renderLines(lines: string[]): string {
       continue;
     }
     // 代码块
-    if (isFence(line)) {
+    const marker = fence(line);
+    if (marker) {
       const ind = indentOf(line);
-      const lang = line.trim().slice(3).trim();
+      const lang = marker[2].trim();
       const body = [];
       i++;
-      while (i < lines.length && !(isFence(lines[i]) && indentOf(lines[i]) <= ind + 3)) {
+      while (i < lines.length) {
+        const close = fence(lines[i]);
+        if (close?.[1].startsWith(marker[1]) && !close[2].trim() && indentOf(lines[i]) <= ind + 3) break;
         body.push(lines[i].slice(Math.min(ind, indentOf(lines[i]))));
         i++;
       }
@@ -106,7 +110,7 @@ function renderLines(lines: string[]): string {
     const h = line.match(/^ {0,3}(#{1,6})\s+(.*)$/);
     if (h) {
       const lv = h[1].length;
-      out += `<h${lv} id="${esc(slug(h[2]))}">${inline(h[2])}</h${lv}>`;
+      out += `<h${lv} id="${esc(slug(h[2]))}">${format(h[2])}</h${lv}>`;
       i++;
       continue;
     }
@@ -126,8 +130,8 @@ function renderLines(lines: string[]): string {
         i++;
       }
       out +=
-        `<div class="table-wrap"><table><thead><tr>${head.map((c) => `<th>${inline(c)}</th>`).join("")}</tr></thead><tbody>` +
-        rows.map((r) => `<tr>${r.map((c) => `<td>${inline(c)}</td>`).join("")}</tr>`).join("") +
+        `<div class="table-wrap"><table><thead><tr>${head.map((c) => `<th>${format(c)}</th>`).join("")}</tr></thead><tbody>` +
+        rows.map((r) => `<tr>${r.map((c) => `<td>${format(c)}</td>`).join("")}</tr>`).join("") +
         "</tbody></table></div>";
       continue;
     }
@@ -138,13 +142,13 @@ function renderLines(lines: string[]): string {
         body.push(lines[i].replace(/^ {0,3}> ?/, ""));
         i++;
       }
-      out += `<blockquote>${renderLines(body)}</blockquote>`;
+      out += `<blockquote>${renderLines(body, resolve)}</blockquote>`;
       continue;
     }
     // 列表
     const m = line.match(LIST_RE);
     if (m) {
-      const r = renderList(lines, i);
+      const r = renderList(lines, i, resolve);
       out += r.html;
       i = r.next;
       continue;
@@ -156,12 +160,12 @@ function renderLines(lines: string[]): string {
       para.push(lines[i].trim());
       i++;
     }
-    out += `<p>${para.map(inline).join("<br>")}</p>`;
+    out += `<p>${para.map(format).join("<br>")}</p>`;
   }
   return out;
 }
 
-function renderList(lines: string[], start: number): { html: string; next: number } {
+function renderList(lines: string[], start: number, resolve: typeof linkResolver): { html: string; next: number } {
   const first = lines[start].match(LIST_RE)!;
   const baseIndent = first[1].length;
   const ordered = /\d/.test(first[2]);
@@ -197,7 +201,7 @@ function renderList(lines: string[], start: number): { html: string; next: numbe
     `<${tag}${startAttr}>` +
     items
       .map(({ body }) => {
-        const inner = renderLines(dedentTail(body));
+        const inner = renderLines(dedentTail(body), resolve);
         // 单段落的列表项去掉 <p>，排版更紧凑
         const tight = inner.replace(/^<p>([\s\S]*?)<\/p>/, "$1");
         return `<li>${tight}</li>`;

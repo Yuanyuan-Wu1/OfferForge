@@ -179,7 +179,7 @@ class GitSyncManager:
             self.repo = Path(_output(_git(location, "rev-parse", "--show-toplevel"))).resolve()
             self.notes_dir.relative_to(self.repo)
             self.watch_root = self.repo if self.options.get("watchScope") == "repo" else self.notes_dir
-            self.knowledge = library.files["knowledge"].resolve().relative_to(self.repo).as_posix()
+            library.files["knowledge"].resolve().relative_to(self.repo)
         except (OSError, ValueError, subprocess.SubprocessError):
             self.info.update(reason="notes_not_git_repo", lastAction="笔记目录不在可用的 Git 仓库中")
             return
@@ -294,7 +294,17 @@ class GitSyncManager:
     def _integrate(self, remote_head: str) -> bool:
         local_head = _output(self.git("rev-parse", "HEAD"))
         base = _output(self.git("merge-base", local_head, remote_head))
-        original = (self.repo / self.knowledge).read_bytes() if (self.repo / self.knowledge).is_file() else None
+
+        def diff_paths(*args: str) -> set[str]:
+            result = self.git("diff", "--name-only", "-z", *args)
+            return set(result.stdout.decode("utf-8", errors="surrogateescape").split("\0")) - {""}
+
+        originals = {}
+        for path in diff_paths(base, local_head) & diff_paths(base, remote_head):
+            target = self.repo / path
+            if (target.suffix.lower() == ".md" and self._watched(path) and not target.is_symlink()
+                    and target.resolve().is_relative_to(self.watch_root) and target.is_file()):
+                originals[path] = target.read_bytes()
         try:
             result = self.git("rebase", "--no-autostash", remote_head, check=False)
         except subprocess.TimeoutExpired:
@@ -302,35 +312,38 @@ class GitSyncManager:
             raise
         if not result.returncode:
             return False
-        conflicts = _output(self.git("diff", "--name-only", "--diff-filter=U", "-z")).split("\0")
+        conflicts = diff_paths("--diff-filter=U")
         abort = self.git("rebase", "--abort", check=False)
-        if abort.returncode or conflicts != [self.knowledge, ""]:
+        if abort.returncode or not conflicts or not conflicts <= originals.keys():
             result.check_returncode()
 
-        def blob(ref: str) -> str:
-            return self.git("show", f"{ref}:{self.knowledge}").stdout.decode("utf-8")
-
-        base_text, local_text, remote_text = map(blob, (base, local_head, remote_head))
-        # The special merge is safe only when the remote edits in this file are review metadata.
-        replayed, _ = merge_knowledge_reviews(base_text, base_text, remote_text)
         def normalize(text: str) -> str:
             return text.replace("\r\n", "\n").lstrip("\ufeff")
 
-        if normalize(replayed) != normalize(remote_text):
-            raise ValueError("知识点文件有复习记录以外的远程冲突，请手动合并")
-        if original is not None and normalize(original.decode("utf-8")) == normalize(local_text):
-            local_text = original.decode("utf-8")
-        merged, _ = merge_knowledge_reviews(base_text, local_text, remote_text)
         # Let Git combine all other files. Publish the resulting tree with the remote as its sole parent.
         try:
             self.git("merge", "--no-commit", "--no-ff", remote_head, check=False)
             if not (self.repo / _output(self.git("rev-parse", "--git-path", "MERGE_HEAD"))).exists():
                 raise ValueError("无法准备笔记合并")
-            conflicts = _output(self.git("diff", "--name-only", "--diff-filter=U", "-z")).split("\0")
-            if set(conflicts) - {self.knowledge, ""}:
+            conflicts = diff_paths("--diff-filter=U")
+            if not conflicts or not conflicts <= originals.keys():
                 raise ValueError("其他笔记文件也有 Git 冲突，请手动合并")
-            (self.repo / self.knowledge).write_bytes(merged.encode("utf-8"))
-            self.git("add", "--", self.knowledge)
+            merged_files = {}
+            for path in sorted(conflicts):
+                base_text, local_text, remote_text = (
+                    self.git("show", f"{ref}:{path}").stdout.decode("utf-8") for ref in (base, local_head, remote_head)
+                )
+                # Replay validates that the remote changed only existing questions' review metadata.
+                replayed, _ = merge_knowledge_reviews(base_text, base_text, remote_text)
+                if normalize(replayed) != normalize(remote_text):
+                    raise ValueError("知识点文件有复习记录以外的远程冲突，请手动合并")
+                original = originals[path].decode("utf-8")
+                if normalize(original) == normalize(local_text):
+                    local_text = original
+                merged_files[path], _ = merge_knowledge_reviews(base_text, local_text, remote_text)
+            for path, text in merged_files.items():
+                (self.repo / path).write_bytes(text.encode("utf-8"))
+            self.git("--literal-pathspecs", "add", "--", *merged_files)
             if self.git("diff", "--name-only").stdout:
                 raise ValueError("合并期间笔记再次变更，请重试")
             tree = _output(self.git("write-tree"))

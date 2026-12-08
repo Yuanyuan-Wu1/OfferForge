@@ -3,15 +3,17 @@ import "./styles/app.css";
 import "./styles/diary.css";
 
 import {
-  applyReviewOpsToMarkdown, buildLibrary, compactPendingOps, createStorageAdapter, DEFAULT_PROFILES_DATA,
-  DEFAULT_WORKSPACE_CONFIG, emptyDiaryProject, idbGet, idbSet, isMockLLM, loadDeviceSettings, LLMError,
-  mergeActivityData, mergeDiaryProjects, normalizeDiaryProject, normalizeProfilesData, presetFields, saveDeviceSettings,
+  applyReviewOpsToMarkdown, buildLibraryTree, cacheFolderForOffline, compactPendingOps, createStorageAdapter, DEFAULT_PROFILES_DATA,
+  DEFAULT_WORKSPACE_CONFIG, detectDocKind, emptyDiaryProject, getCachedLibraryText, idbGet, idbSet, idbUpdate, isMockLLM,
+  libraryFile, libraryFiles, libraryParent, loadDeviceSettings, LLMError, mergeActivityData, mergeDiaryProjects,
+  mergeMultiBankLibraries, normalizeDiaryProject, normalizeProfilesData, normalizeWorkspaceConfig, normalizeLibraryPath,
+  parseDocNote, parseKnowledge, presetFields, readTextCached, resolveLibraryLink, saveDeviceSettings, saveLibraryText,
   type ActivityData, type ActivityEvent, type DeviceSettings, type DiaryProject, type LLMSettings, type ProfilesStoreData,
-  type ReviewOp, type SyncStatusInfo, type WorkspaceConfig,
+  type LibraryTreeFile, type RemoteFile, type ReviewOp, type StorageAdapter, type SyncStatusInfo, type WorkspaceConfig,
 } from "./core";
 import {
   debounce, errText, esc, isRouteEnabled, renderShell, toast, updateShell,
-  type AppContext, type AppState, type DataReason, type ModuleInstance, type ModuleMount, type Route, type RouteId,
+  type AppContext, type AppState, type DataReason, type LibraryDocument, type ModuleInstance, type ModuleMount, type Route, type RouteId,
 } from "./shell/shell";
 import { mountQuestions } from "./modules/questions/index";
 import { mountCards } from "./modules/questions/cards";
@@ -38,10 +40,11 @@ interface CacheShape {
   key: string;
   savedAt: string;
   workspace: WorkspaceConfig;
-  remoteKnowledgeText: string;
-  knowledgeSha: string;
-  postsText: string;
-  postsSha: string;
+  files?: LibraryTreeFile[];
+  remoteKnowledgeText?: string;
+  knowledgeSha?: string;
+  postsText?: string;
+  postsSha?: string;
   profiles: ProfilesStoreData;
   activity: ActivityData | null;
 }
@@ -96,12 +99,10 @@ const state: AppState = {
   settings: initialSettings,
   adapter: createStorageAdapter(effectiveSettings(initialSettings)),
   workspace: structuredClone(DEFAULT_WORKSPACE_CONFIG),
-  remoteKnowledgeText: "",
-  knowledgeSha: "",
-  knowledgeText: "",
-  postsText: "",
-  postsSha: "",
-  lib: buildLibrary("", ""),
+  libraryTree: [],
+  docCache: new Map(),
+  reviewLib: mergeMultiBankLibraries([]),
+  browseLib: mergeMultiBankLibraries([]),
   profiles: structuredClone(DEFAULT_PROFILES_DATA),
   activity: null,
   diary: emptyDiaryProject(),
@@ -118,16 +119,120 @@ const listeners = new Set<(reason: DataReason) => void>();
 let loadSeq = 0;
 let flushing = false;
 let inflight = new Set<string>();
+let catalog: LibraryTreeFile[] = [];
+let libraryRevision = 0;
 
 const key = () => modeKey(effectiveSettings(state.settings));
 const diaryKey = () => `offerforge.diary.${key()}`;
 const activityKey = () => `offerforge.activity.${key()}`;
 
+function classifyFile(ws: WorkspaceConfig, file: LibraryTreeFile, text: string): LibraryDocument {
+  const primary = file.repoPath === bankPath(ws);
+  let kind = file.repoPath === normalizeLibraryPath(ws.paths.posts) ? "posts-index" : detectDocKind(file.relPath, text);
+  const count = primary || kind === "card-bank" ? parseKnowledge(text).questions.length : undefined;
+  if (primary && (count || /^\s*(?:# [^\r\n]+\s*)?$/.test(text))) kind = "card-bank";
+  return { sha: file.sha, text, kind, questionCount: kind === "card-bank" ? count : undefined };
+}
+
+const bankPath = (ws: WorkspaceConfig) => normalizeLibraryPath(ws.paths.knowledge);
+
+function treeFor(ws: WorkspaceConfig, files: LibraryTreeFile[], docs: Map<string, LibraryDocument>) {
+  const inRoot = files.flatMap(file => libraryFile(ws.library!.root, file.repoPath, file.sha, file.size) ?? []);
+  const meta = new Map(inRoot.map(file => [file.relPath, docs.get(file.repoPath) ?? {
+    kind: file.repoPath === bankPath(ws) ? "card-bank"
+      : file.repoPath === normalizeLibraryPath(ws.paths.posts) ? "posts-index" : detectDocKind(file.relPath),
+  }]));
+  return buildLibraryTree(inRoot, ws.library!, meta);
+}
+
 function rebuildLibrary(): void {
-  state.knowledgeText = state.pendingOps.length
-    ? applyReviewOpsToMarkdown(state.remoteKnowledgeText, state.pendingOps).text
-    : state.remoteKnowledgeText;
-  state.lib = buildLibrary(state.knowledgeText, state.postsText);
+  const ws = state.workspace;
+  const docs = state.docCache;
+  state.libraryTree = treeFor(ws, catalog, docs);
+  const files = libraryFiles(state.libraryTree);
+  const pending = pendingByFile(state.pendingOps, bankPath(ws));
+  const postsPath = normalizeLibraryPath(ws.paths.posts);
+  const indexes = catalog.filter(file => docs.get(file.repoPath)?.kind === "posts-index")
+    .sort((a, b) => Number(b.repoPath === postsPath) - Number(a.repoPath === postsPath));
+  const banks = files.flatMap(file => {
+    const doc = docs.get(file.repoPath);
+    if (doc?.kind !== "card-bank") return [];
+    const postsFiles = indexes.filter(index => index.repoPath === postsPath || libraryParent(index.repoPath) === libraryParent(file.repoPath))
+      .map(index => ({ repoPath: index.repoPath, text: docs.get(index.repoPath)!.text }));
+    return [{ ...file, knowledgeText: applyReviewOpsToMarkdown(doc.text, pending.get(file.repoPath) ?? []).text, postsFiles }];
+  });
+  state.reviewLib = mergeMultiBankLibraries(banks.filter(bank => bank.reviewable), bankPath(ws));
+  state.browseLib = banks.every(bank => bank.reviewable) ? state.reviewLib : mergeMultiBankLibraries(banks, bankPath(ws));
+}
+
+function pendingByFile(ops: ReviewOp[], fallback: string): Map<string, ReviewOp[]> {
+  const groups = new Map<string, ReviewOp[]>();
+  for (const op of ops) {
+    const path = op.targetPath ?? fallback;
+    const group = groups.get(path) ?? [];
+    group.push(op);
+    groups.set(path, group);
+  }
+  return groups;
+}
+
+async function readLibraryDocs(adapter: StorageAdapter, scope: string, ws: WorkspaceConfig, files: LibraryTreeFile[],
+  available: Map<string, LibraryDocument>, fetchReview: boolean): Promise<Map<string, LibraryDocument>> {
+  const docs = new Map<string, LibraryDocument>();
+  const read = async (file: LibraryTreeFile) => {
+    const text = await readTextCached(adapter, scope, file);
+    docs.set(file.repoPath, classifyFile(ws, file, text));
+  };
+  await Promise.all(files.map(async file => {
+    const previous = available.get(file.repoPath);
+    if (previous?.sha === file.sha) docs.set(file.repoPath, previous);
+    else {
+      const text = await getCachedLibraryText(scope, file);
+      if (text !== undefined) docs.set(file.repoPath, classifyFile(ws, file, text));
+    }
+  }));
+  if (!fetchReview) return docs;
+  const tree = () => libraryFiles(treeFor(ws, files, docs));
+  const eager = async (nodes: LibraryTreeFile[]) => {
+    const missing = nodes.filter(file => !docs.has(file.repoPath));
+    for (let i = 0; i < missing.length; i += 6) await Promise.all(missing.slice(i, i + 6).map(read));
+  };
+  await eager(tree().filter(file => file.reviewable));
+  const banks = tree().filter(file => file.reviewable && file.kind === "card-bank");
+  const dirs = new Set(banks.map(file => libraryParent(file.repoPath)));
+  const postsPath = normalizeLibraryPath(ws.paths.posts);
+  const primaryEnabled = banks.some(bank => bank.repoPath === bankPath(ws));
+  await eager(tree().filter(file => file.kind === "posts-index" &&
+    (dirs.has(libraryParent(file.repoPath)) || primaryEnabled && file.repoPath === postsPath)));
+  // A legacy workspace can keep its paired index outside the library directory.
+  if (primaryEnabled && !libraryFile(ws.library!.root, postsPath, "", 0)) {
+    const external = files.find(file => file.repoPath === postsPath);
+    if (external) await eager([external]);
+    else {
+      const remote = await adapter.readText(postsPath);
+      const file = remote && libraryFile("", postsPath, remote.sha, remote.size);
+      if (file) {
+        files.push(file);
+        docs.set(postsPath, classifyFile(ws, file, remote.text));
+        await saveLibraryText(scope, postsPath, remote.sha, remote.text).catch(() => undefined);
+      }
+    }
+  }
+  return docs;
+}
+
+function updateLibraryFiles(files: RemoteFile[]): void {
+  libraryRevision++;
+  for (const remote of files) {
+    const path = remote.path;
+    const file = libraryFile(state.workspace.library!.root, path, remote.sha, remote.size) ??
+      (path === normalizeLibraryPath(state.workspace.paths.posts) ? libraryFile("", path, remote.sha, remote.size) : undefined);
+    if (!file) continue;
+    catalog = [...catalog.filter(entry => entry.repoPath !== path), file];
+    state.docCache.set(path, classifyFile(state.workspace, file, remote.text));
+    void saveLibraryText(key(), path, remote.sha, remote.text).catch(() => undefined);
+  }
+  rebuildLibrary();
 }
 
 function notify(reason: DataReason): void {
@@ -144,20 +249,22 @@ async function readPendingMap(): Promise<Record<string, ReviewOp[]>> {
   return raw && typeof raw === "object" ? raw : {};
 }
 
-async function persistPending(): Promise<void> {
-  const map = await readPendingMap();
-  if (state.pendingOps.length) map[key()] = state.pendingOps;
-  else delete map[key()];
-  await idbSet(PENDING_KEY, map).catch(() => undefined);
+async function updateStoredPending(scope: string, update: (ops: ReviewOp[]) => ReviewOp[]): Promise<void> {
+  await idbUpdate<Record<string, ReviewOp[]>>(PENDING_KEY, current => {
+    const map = current && !Array.isArray(current) ? current : {};
+    const batch = update(map[scope] ?? []);
+    if (batch.length) map[scope] = batch;
+    else delete map[scope];
+    return map;
+  }).catch(() => undefined);
 }
 
 async function saveCache(): Promise<void> {
   const cache: CacheShape = {
     key: key(), savedAt: new Date().toISOString(), workspace: state.workspace,
-    remoteKnowledgeText: state.remoteKnowledgeText, knowledgeSha: state.knowledgeSha,
-    postsText: state.postsText, postsSha: state.postsSha, profiles: state.profiles, activity: state.activity,
+    files: catalog, profiles: state.profiles, activity: state.activity,
   };
-  await idbSet(CACHE_KEY, cache).catch(() => undefined);
+  await idbSet(`${CACHE_KEY}.${cache.key}`, cache).catch(() => undefined);
 }
 
 const parseJSON = (text: string | undefined): unknown => {
@@ -175,40 +282,60 @@ function asActivity(raw: unknown): ActivityData | null {
 async function loadAll(silent = false): Promise<void> {
   const seq = ++loadSeq;
   const k = key();
+  const adapter = state.adapter;
+  const revision = libraryRevision;
   state.loading = true;
   if (!silent) updateShell(ctx);
 
   // 1) 本机缓存：秒开 + 离线可用
   const [cached, pendingMap, localDiary, localActivity] = await Promise.all([
-    idbGet<CacheShape>(CACHE_KEY).catch(() => undefined),
+    idbGet<CacheShape>(`${CACHE_KEY}.${k}`).then(cached => cached ?? idbGet<CacheShape>(CACHE_KEY)).catch(() => undefined),
     readPendingMap(),
     idbGet<DiaryProject>(diaryKey()).catch(() => undefined),
     idbGet<ActivityData>(activityKey()).catch(() => undefined),
   ]);
   if (seq !== loadSeq) return;
-  state.pendingOps = pendingMap[k] ?? [];
+  if (!silent && !catalog.length) state.pendingOps = pendingMap[k] ?? [];
   if (cached?.key === k && !silent) {
-    state.workspace = cached.workspace;
-    state.remoteKnowledgeText = cached.remoteKnowledgeText;
-    state.knowledgeSha = cached.knowledgeSha;
-    state.postsText = cached.postsText;
-    state.postsSha = cached.postsSha;
-    state.profiles = cached.profiles;
-    state.activity = cached.activity;
-    if (localDiary) state.diary = normalizeDiaryProject(localDiary);
-    rebuildLibrary();
-    notify("all");
+    const ws = normalizeWorkspaceConfig(cached.workspace);
+    const files = cached.files ?? [];
+    if (!cached.files) {
+      for (const [path, sha, text] of [
+        [ws.paths.knowledge, cached.knowledgeSha, cached.remoteKnowledgeText],
+        [ws.paths.posts, cached.postsSha, cached.postsText],
+      ]) {
+        if (sha === undefined || text === undefined || (!sha && !text)) continue;
+        const repoPath = normalizeLibraryPath(path!);
+        const size = new TextEncoder().encode(text).length;
+        const file = libraryFile(ws.library!.root, repoPath, sha, size) ?? libraryFile("", repoPath, sha, size);
+        if (!file) continue;
+        files.push(file);
+        await saveLibraryText(k, file.repoPath, sha, text).catch(() => undefined);
+      }
+    }
+    const docs = await readLibraryDocs(adapter, k, ws, files, state.docCache, false);
+    if (seq !== loadSeq) return;
+    if (libraryRevision === revision) {
+      state.workspace = ws;
+      catalog = files;
+      state.docCache = docs;
+      state.profiles = cached.profiles;
+      state.activity = cached.activity;
+      if (localDiary) state.diary = normalizeDiaryProject(localDiary);
+      rebuildLibrary();
+      notify("all");
+    }
   }
 
   // 2) 远端最新
   try {
-    const adapter = state.adapter;
     const ws = await adapter.loadWorkspace();
     const paths = ws.paths;
-    const [kFile, pFile, profFile, actFile, diaryFile] = await Promise.all([
-      adapter.readText(paths.knowledge), adapter.readText(paths.posts), adapter.readText(paths.profiles),
+    const [files, profFile, actFile, diaryFile] = await Promise.all([
+      adapter.listTree(ws.library!.root), adapter.readText(paths.profiles),
       adapter.readText(paths.activity).catch(() => null), adapter.readText(paths.diaryState).catch(() => null),
     ]);
+    const docs = await readLibraryDocs(adapter, k, ws, files, state.docCache, true);
     if (seq !== loadSeq) return;
     let remoteActivity = asActivity(parseJSON(actFile?.text));
     if (!remoteActivity && adapter.mode === "local") {
@@ -217,11 +344,16 @@ async function loadAll(silent = false): Promise<void> {
         if (res.ok) remoteActivity = asActivity(await res.json());
       } catch { /* 旧版本地伴侣没有活动日志 */ }
     }
-    state.workspace = ws;
-    state.remoteKnowledgeText = kFile?.text ?? "";
-    state.knowledgeSha = kFile?.sha ?? "";
-    state.postsText = pFile?.text ?? "";
-    state.postsSha = pFile?.sha ?? "";
+    if (seq !== loadSeq) return;
+    if (libraryRevision === revision) {
+      for (const file of files) {
+        const doc = state.docCache.get(file.repoPath);
+        if (doc?.sha === file.sha) docs.set(file.repoPath, doc);
+      }
+      state.workspace = ws;
+      catalog = files;
+      state.docCache = docs;
+    }
     state.profiles = normalizeProfilesData(parseJSON(profFile?.text) ?? DEFAULT_PROFILES_DATA);
     state.activity = localActivity || remoteActivity ? mergeActivityData(localActivity, remoteActivity) : null;
 
@@ -260,29 +392,41 @@ async function flushOps(): Promise<boolean> {
   flushing = true;
   const batch = [...state.pendingOps];
   inflight = new Set(batch.map(op => op.opId));
-  const adapter = state.adapter;
+  const adapter = state.adapter, scope = key();
   updateShell(ctx);
+  let failed = false;
+  let applied = 0;
   try {
-    const result = await adapter.applyReviewOps(state.workspace.paths.knowledge, batch);
-    if (adapter !== state.adapter) return false;
-    state.remoteKnowledgeText = result.mergedText;
-    state.knowledgeSha = result.sha;
-    const done = new Set(batch.map(op => op.opId));
-    state.pendingOps = state.pendingOps.filter(op => !done.has(op.opId));
-    await persistPending();
-    await saveCache();
-    if (result.warnings.length) toast(result.warnings.slice(0, 2).join("；"), "warn");
-    state.lastSyncMessage = result.pushed ? `已同步 ${result.appliedCount} 条复习记录` : "复习记录已是最新";
-    return true;
-  } catch (error) {
-    state.lastSyncMessage = errText(error);
-    toast(`复习记录暂存本机，稍后重试：${errText(error)}`, "warn");
-    return false;
+    for (const [path, ops] of pendingByFile(batch, bankPath(state.workspace))) {
+      if (adapter !== state.adapter) return false;
+      try {
+        const result = await adapter.applyReviewOps(path, ops);
+        const done = new Set(ops.map(op => op.opId));
+        const persisted = updateStoredPending(scope, pending => pending.filter(op => !done.has(op.opId)));
+        if (adapter !== state.adapter) { await persisted; return false; }
+        state.pendingOps = state.pendingOps.filter(op => !done.has(op.opId));
+        updateLibraryFiles([{ path, text: result.mergedText, sha: result.sha,
+          size: new TextEncoder().encode(result.mergedText).length }]);
+        await persisted;
+        if (adapter !== state.adapter) return false;
+        await saveCache();
+        applied += result.appliedCount;
+        if (result.warnings.length) toast(result.warnings.slice(0, 2).join("；"), "warn");
+      } catch (error) {
+        if (adapter !== state.adapter) return false;
+        failed = true;
+        state.lastSyncMessage = errText(error);
+        toast(`复习记录暂存本机，稍后重试：${errText(error)}`, "warn");
+      }
+    }
+    if (!failed) state.lastSyncMessage = applied ? `已同步 ${applied} 条复习记录` : "复习记录已是最新";
+    return !failed;
   } finally {
+    const hasNewOps = state.pendingOps.some(op => !inflight.has(op.opId));
     inflight = new Set();
     flushing = false;
-    rebuildLibrary();
     notify("library");
+    if (hasNewOps) scheduleFlush();
   }
 }
 
@@ -441,6 +585,7 @@ const ctx: AppContext = {
   notify,
   toast,
   reload: loadAll,
+  storageScope: key,
   async syncNow() {
     if (state.syncing) return;
     state.syncing = true;
@@ -463,19 +608,64 @@ const ctx: AppContext = {
     }
   },
   async queueReviewOp(op) {
-    state.pendingOps = compactPendingOps(state.pendingOps, op, { lockedIds: inflight });
-    await persistPending();
+    const fallback = bankPath(state.workspace);
+    const adapter = state.adapter, scope = key(), lockedIds = inflight;
+    op = { ...op, targetPath: op.targetPath ?? fallback };
+    const append = (pending: ReviewOp[]) => compactPendingOps(
+      pending.map(item => item.targetPath ? item : { ...item, targetPath: fallback }), op, { lockedIds });
+    state.pendingOps = append(state.pendingOps);
+    await updateStoredPending(scope, append);
+    if (adapter !== state.adapter) return;
     rebuildLibrary();
     notify("library");
     scheduleFlush();
   },
   lockedOpIds: () => new Set(inflight),
-  setLibrary(next) {
-    state.remoteKnowledgeText = next.knowledgeText;
-    state.knowledgeSha = next.knowledgeSha;
-    state.postsText = next.postsText;
-    state.postsSha = next.postsSha;
+  libraryLinkResolver(sourcePath) {
+    return href => {
+      const target = resolveLibraryLink(sourcePath, href);
+      if (target && libraryFile(state.workspace.library!.root, target.repoPath, "", 0) && catalog.some(file => file.repoPath === target.repoPath)) {
+        const params = new URLSearchParams({ file: target.repoPath });
+        if (target.anchor) params.set("anchor", target.anchor);
+        return { href: `#/questions?${params}`, internal: true };
+      }
+      return { href, internal: false };
+    };
+  },
+  async openLibraryFile(path) {
+    const adapter = state.adapter, scope = key(), ws = state.workspace;
+    const file = catalog.find(entry => entry.repoPath === path);
+    if (!file) return;
+    let doc = state.docCache.get(path);
+    if (doc?.sha !== file.sha) {
+      doc = classifyFile(ws, file, await readTextCached(adapter, scope, file));
+      if (adapter !== state.adapter || !catalog.some(entry => entry.repoPath === path && entry.sha === file.sha)) return;
+      state.docCache.set(path, doc);
+      rebuildLibrary();
+    }
+    if (doc.kind === "doc" || doc.kind === "posts-index") doc.parsedDoc ??= parseDocNote(doc.text, file.relPath, path);
+    if (doc.kind === "card-bank") {
+      const siblings = libraryFiles(state.libraryTree).filter(index => index.kind === "posts-index" &&
+        (libraryParent(index.repoPath) === libraryParent(path) || path === bankPath(ws) && index.repoPath === ws.paths.posts));
+      await Promise.all(siblings.filter(index => !state.docCache.has(index.repoPath)).map(index => ctx.openLibraryFile(index.repoPath)));
+    }
+    if (adapter !== state.adapter) return;
+    notify("library");
+    return doc;
+  },
+  async cacheLibraryFolder(nodes, onProgress) {
+    const adapter = state.adapter, scope = key();
+    await cacheFolderForOffline(adapter, scope, nodes, onProgress);
+    if (adapter !== state.adapter) return;
+    const files = catalog;
+    const docs = await readLibraryDocs(adapter, scope, state.workspace, files, state.docCache, false);
+    if (adapter !== state.adapter || files !== catalog) return;
+    for (const [path, doc] of docs) state.docCache.set(path, doc);
     rebuildLibrary();
+    notify("library");
+  },
+  updateLibraryFiles(files) {
+    updateLibraryFiles(files);
     void saveCache();
     notify("library");
   },
@@ -487,11 +677,50 @@ const ctx: AppContext = {
     notify("profiles");
   },
   async saveWorkspace(cfg) {
-    await state.adapter.saveWorkspace(cfg);
+    const adapter = state.adapter, scope = key();
+    const previous = state.workspace;
+    cfg = normalizeWorkspaceConfig(cfg);
+    const rootChanged = previous.library?.root !== cfg.library?.root;
+    libraryRevision++;
     state.workspace = cfg;
-    await saveCache();
+    rebuildLibrary();
     notify("workspace");
-    render();
+    try { await adapter.saveWorkspace(cfg); }
+    catch (error) {
+      if (adapter === state.adapter && state.workspace === cfg) {
+        libraryRevision++;
+        state.workspace = previous;
+        rebuildLibrary();
+        notify("workspace");
+      }
+      throw error;
+    }
+    if (adapter !== state.adapter || state.workspace !== cfg) return;
+    await saveCache();
+    try {
+      const files = rootChanged ? await adapter.listTree(cfg.library!.root) : catalog.slice();
+      const revision = libraryRevision;
+      const docs = await readLibraryDocs(adapter, scope, cfg, files, state.docCache, true);
+      if (adapter !== state.adapter || state.workspace !== cfg) return;
+      // Preserve file revisions written by a review or import while new scope files were loading.
+      if (revision !== libraryRevision) {
+        for (const file of catalog) {
+          const i = files.findIndex(entry => entry.repoPath === file.repoPath);
+          if (i >= 0) files[i] = file;
+          else files.push(file);
+        }
+      }
+      for (const file of files) {
+        const doc = state.docCache.get(file.repoPath);
+        if (doc?.sha === file.sha) docs.set(file.repoPath, doc);
+      }
+      catalog = files;
+      state.docCache = docs;
+      rebuildLibrary();
+      await saveCache();
+    } finally {
+      if (adapter === state.adapter) { notify("library"); render(); }
+    }
   },
   async saveDiary(project, opts) {
     const next = normalizeDiaryProject({ ...project, updatedAt: Date.now() });
@@ -517,8 +746,10 @@ const ctx: AppContext = {
     if (opts?.reconnect || key() !== prevKey) {
       state.adapter = createStorageAdapter(effectiveSettings(next));
       state.workspace = structuredClone(DEFAULT_WORKSPACE_CONFIG);
-      state.remoteKnowledgeText = state.postsText = "";
-      state.knowledgeSha = state.postsSha = "";
+      catalog = [];
+      libraryRevision++;
+      state.docCache = new Map();
+      state.pendingOps = [];
       state.profiles = structuredClone(DEFAULT_PROFILES_DATA);
       state.activity = null;
       state.diary = emptyDiaryProject();

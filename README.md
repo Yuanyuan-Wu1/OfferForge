@@ -32,7 +32,7 @@
 3. **生成最小权限 Token**：GitHub → Settings → Developer settings → **Fine-grained personal access tokens** → 只授权给该私有仓库，权限仅开启 **Contents: Read and write**。
 4. **应用内绑定与一键初始化**：进入 **「设置」→「存储与同步」**，切换为 **GitHub 私有仓库**，填入 `owner/repo`、分支（默认 `main`）和 Token：
    - 全新空仓库：点击 **「一键初始化空私有仓库」** 自动生成标准目录骨架；
-   - 已有题库仓库：直接点 **「测试连接」** 即可自动识别 `questions/knowledge.md` 或 `真题/真题-按知识点.md`。
+   - 已有题库仓库：直接点 **「测试连接」** 即可自动识别 `questions/knowledge.md`、`真题/真题-按知识点.md` 或 `题库/面经/真题-按知识点.md`。
 5. **配置大模型（可选）**：在 **「设置」→「模型配置」** 填入你的 DeepSeek（或其他 OpenAI 兼容）API Key，手机与电脑立即解锁卡片 AI 判分、Track B 导题、GitHub URL 项目分析与 DiaryLens 日记分析。
 6. **iPhone 添加到主屏幕**：Safari 打开网址 → 底部「分享」→ **「添加到主屏幕」**。
 
@@ -87,6 +87,10 @@ powershell -ExecutionPolicy Bypass -File tools\make_shortcuts.ps1
 └── meta/
     └── activity.json       # 跨端学习活动日志
 ```
+
+在 `workspace.json` 中可以通过 `library.root` 指定整个知识库目录，例如 `题库` 或 `library`。OfferForge 会递归发现目录下的 Markdown。`paths.knowledge` 和 `paths.posts` 仍是面经导入的默认目标。旧仓库会从 `paths.knowledge` 推导目录。
+
+`library.reviewRules` 按根目录内的相对路径设置复习范围，文件规则优先，其次是最近的上级目录规则。没有匹配规则时，题库默认计入复习，普通文档使用 `library.defaultReviewable`（默认 `false`）。可在「知识库目录」切换复习范围或恢复继承，也可在目录和笔记阅读器中缓存整目录供离线阅读。
 
 ---
 

@@ -42,6 +42,58 @@ export interface WorkspacePaths {
   activity: string;
 }
 
+export type LibraryDocKind = "card-bank" | "posts-index" | "doc";
+
+export interface LibraryConfig {
+  root: string;
+  defaultReviewable: boolean;
+  reviewRules: Record<string, boolean>;
+  order?: string[];
+}
+
+export interface LibraryTreeFile {
+  relPath: string;
+  repoPath: string;
+  name: string;
+  sha: string;
+  size: number;
+}
+
+export interface LibraryNode {
+  name: string;
+  relPath: string;
+  repoPath: string;
+  type: "dir" | "file";
+  sha?: string;
+  size?: number;
+  kind?: LibraryDocKind;
+  reviewable: boolean;
+  inherited: boolean;
+  explicitRule?: boolean;
+  matchedRule?: string;
+  questionCount?: number;
+  children?: LibraryNode[];
+}
+
+export interface DocSection {
+  id: string;
+  level: number;
+  title: string;
+  markdown: string;
+  hasReciteBlocks: boolean;
+  promptMarkdown?: string;
+  answerBlocks?: Array<{ label: string; markdown: string }>;
+}
+
+export interface ParsedDocNote {
+  relPath: string;
+  repoPath: string;
+  title: string;
+  introMarkdown: string;
+  sections: DocSection[];
+  rawMarkdown: string;
+}
+
 export interface WorkspaceConfig {
   schemaVersion: 1;
   name: string;
@@ -51,6 +103,7 @@ export interface WorkspaceConfig {
     diary: boolean;
   };
   paths: WorkspacePaths;
+  library?: LibraryConfig;
   projects: ProjectSourceConfig[];
 }
 
@@ -115,6 +168,9 @@ export interface ReviewRecord {
 
 export interface Question {
   id: string;
+  sourcePath?: string;
+  /** Original Markdown anchor when the in-app ID is qualified by its bank. */
+  sourceId?: string;
   title: string;
   line: number;
   path: string[];
@@ -181,6 +237,7 @@ export interface ReviewOp {
   opId: string;
   type: "append" | "undo";
   qid: string;
+  targetPath?: string;
   line: string;
   status: GradedStatus;
   prevStatus?: QuestionStatus | string;
@@ -283,6 +340,7 @@ export interface ImportBatchRecord {
   matchedIds: string[];
   prevKnowledgeText: string;
   prevPostsText: string;
+  files?: Array<{ path: string; text: string }>;
 }
 
 export interface ImportApplyResult {
@@ -291,6 +349,7 @@ export interface ImportApplyResult {
   addedIds: string[];
   matchedIds: string[];
   warnings: string[];
+  bankTexts?: Map<string, string>;
 }
 
 /* ───── DiaryLens 日记时间轴模块（对齐 DiaryLens/src/types.ts） ───── */
@@ -460,6 +519,7 @@ export interface StorageAdapter {
   readText(path: string): Promise<RemoteFile | null>;
   writeText(path: string, text: string, message: string, expectedSha?: string): Promise<{ sha: string; commitSha?: string }>;
   listDir(dirPath: string): Promise<Array<{ name: string; path: string; type: "file" | "dir"; size?: number }>>;
+  listTree(rootDir: string): Promise<LibraryTreeFile[]>;
   applyReviewOps(knowledgePath: string, ops: ReviewOp[]): Promise<{ mergedText: string; sha: string; pushed: boolean; appliedCount: number; warnings: string[] }>;
   loadProjectDoc(proj: ProjectSourceConfig): Promise<LoadedProjectDoc>;
   syncNow?(): Promise<{ ok: boolean; updated: boolean; message: string }>;

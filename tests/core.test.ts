@@ -10,8 +10,10 @@ import {
   normalizeProfilesData, normalizeWorkspaceConfig, parsePastedProfile, parseProject, pointStats, presetFields,
   projectExams, render, renderProjectPage, reviewLine, runTrackBStage1, runTrackBStage2, saveDeviceSettings,
   schedule, slug, streak, testLLMConnection, utf8ToBase64,
+  buildLibraryTree, cacheFolderForOffline, collect, detectDocKind, getCachedLibraryText, libraryFile, libraryFiles,
+  mergeMultiBankLibraries, normalizeLibraryConfig, parseDocNote, rangeOf, readTextCached, resolveLibraryLink, resolveReviewable, setReviewRule,
   type ChatMessage, type DeviceSettings, type FetchImpl, type ImportNewQuestionDraft, type ImportStage1Result,
-  type ProjectSourceConfig, type ReviewOp,
+  type LibraryTreeFile, type ProjectSourceConfig, type ReviewOp,
 } from "../src/core";
 
 const date = "2026-11-27";
@@ -98,7 +100,143 @@ describe("workspace settings and local storage", () => {
       probes.push(path);
       return !path.includes("/");
     })).paths).toMatchObject({ knowledge: "真题-按知识点.md", posts: "真题-按帖子.md" });
-    expect(probes).toEqual(["真题/真题-按知识点.md", "真题-按知识点.md"]);
+    expect(probes).toEqual(["题库/面经/真题-按知识点.md", "真题/真题-按知识点.md", "真题-按知识点.md"]);
+  });
+});
+
+describe("multi-directory knowledge library", () => {
+  const file = (relPath: string, sha = "a"): LibraryTreeFile => ({ relPath, repoPath: `library/${relPath}`,
+    name: relPath.split("/").at(-1)!, sha, size: 20 });
+
+  it("derives legacy roots and honors exact, nearest-parent, root, and smart default rules", async () => {
+    expect(normalizeLibraryConfig(undefined, { knowledge: "questions/knowledge.md" })).toEqual({
+      root: "questions", defaultReviewable: false, reviewRules: { "knowledge.md": true },
+    });
+    expect((await detectLegacyWorkspace(async path => path.startsWith("题库/面经/"))).library).toEqual({
+      root: "题库", defaultReviewable: false, reviewRules: { "面经/真题-按知识点.md": true },
+    });
+    expect(normalizeLibraryConfig(undefined, { knowledge: "knowledge.md" }).root).toBe("");
+    const cfg = normalizeLibraryConfig({ root: "/library/", reviewRules: {
+      "/八股笔记/": true, "八股笔记\\AI": false, "八股笔记/AI/Agent.md": true, "八股笔记/AI/按帖子.md": true,
+    } }, { knowledge: "library/knowledge.md" });
+    expect(resolveReviewable("/八股笔记\\AI/Redis.md/", "card-bank", cfg)).toEqual({
+      reviewable: false, inherited: true, matchedRule: "八股笔记/AI",
+    });
+    expect(resolveReviewable("八股笔记/AI/Agent.md", "doc", cfg)).toEqual({
+      reviewable: true, inherited: false, explicitRule: true, matchedRule: "八股笔记/AI/Agent.md",
+    });
+    expect(resolveReviewable("八股笔记/AI/按帖子.md", "posts-index", cfg)).toEqual({ reviewable: false, inherited: true });
+    expect(resolveReviewable("knowledge.md", "card-bank", cfg).reviewable).toBe(true);
+    expect(resolveReviewable("other.md", "doc", cfg).reviewable).toBe(false);
+    expect(resolveReviewable("other.md", "card-bank", setReviewRule(cfg, "/", false)).reviewable).toBe(false);
+    const reset = setReviewRule(cfg, "八股笔记/AI/Agent.md", null);
+    expect(cfg.reviewRules["八股笔记/AI/Agent.md"]).toBe(true);
+    expect(resolveReviewable("八股笔记/AI/Agent.md", "doc", reset)).toMatchObject({ reviewable: false, inherited: true });
+  });
+
+  it("builds a sorted multilingual tree and updates file kinds after content is known", () => {
+    const cfg = { root: "library", defaultReviewable: false, reviewRules: { AI: true }, order: ["wiki", "AI/Agent.md"] };
+    const files = ["AI/10.md", "AI/2.md", "AI/Agent.md", "AI/Nested/00.md", "wiki/intro.MD", "root.md", ".hidden/write.md",
+      "AI/.secret.md", "AI/image.jpg"].map(path => file(path));
+    const tree = buildLibraryTree(files, cfg, new Map([["AI/Agent.md", { kind: "card-bank", questionCount: 2 }]]));
+    expect(tree.map(node => node.name)).toEqual(["wiki", "AI", "root.md"]);
+    expect(tree[1]).toMatchObject({ repoPath: "library/AI", reviewable: true, inherited: false });
+    expect(tree[1].children?.map(node => node.name)).toEqual(["Agent.md", "Nested", "2.md", "10.md"]);
+    expect(libraryFiles(tree)).toHaveLength(6);
+    expect(tree[1].children?.[0]).toMatchObject({ kind: "card-bank", questionCount: 2, inherited: true });
+    expect(tree[1].children?.[1].children?.[0]).toMatchObject({ matchedRule: "AI", reviewable: true });
+    expect(detectDocKind("SomeBank.md", DEMO_KNOWLEDGE_MD)).toBe("card-bank");
+    expect(detectDocKind("InterviewSources.md", DEMO_POSTS_MD)).toBe("posts-index");
+    expect(detectDocKind("真题-按帖子.md")).toBe("posts-index");
+    expect(detectDocKind("knowledge.md")).toBe("card-bank");
+    expect(detectDocKind("knowledge.md", "# General note\n## Notes")).toBe("doc");
+  });
+
+  it("splits note sections and answer blocks while preserving fenced code and resolving Markdown links", () => {
+    const text = "\ufeff# Redis\r\n\r\nIntro\r\n## 基础\r\n### Redis-01\r\nPrompt\r\n````md\r\n### Literal\r\n```\r\n````\r\n" +
+      "#### 我的原话（初稿）\r\nFirst\r\n#### 纠错要点\r\nFix\r\n#### 口述版\r\nModel\r\n### Redis-01\r\n#### 解析\r\nAlt\r\n## End\r\n[Outline](../00-题目大纲.md#导读)";
+    const note = parseDocNote(text, "AI/Redis.md", "library/AI/Redis.md");
+    expect(note).toMatchObject({ title: "Redis", introMarkdown: "Intro", rawMarkdown: text });
+    expect(note.sections.map(section => section.id)).toEqual(["基础", "redis-01", "redis-01-1", "end"]);
+    expect(note.sections[1]).toMatchObject({ hasReciteBlocks: true, promptMarkdown: "Prompt\n````md\n### Literal\n```\n````",
+      answerBlocks: [{ label: "我的原话（初稿）", markdown: "First" }, { label: "纠错要点", markdown: "Fix" }, { label: "口述版", markdown: "Model" }] });
+    expect(note.sections[2].answerBlocks).toEqual([{ label: "解析", markdown: "Alt" }]);
+    expect(resolveLibraryLink(note.repoPath, "../00-题目大纲.md#导读")).toEqual({ repoPath: "library/00-题目大纲.md", anchor: "导读" });
+    expect(resolveLibraryLink(note.repoPath, "../Space%20Name.md")?.repoPath).toBe("library/Space Name.md");
+    expect(resolveLibraryLink(note.repoPath, "../../../outside.md")).toBeUndefined();
+    expect(resolveLibraryLink(note.repoPath, "//example.invalid/file.md")).toBeUndefined();
+    expect(render("- [Open](notes.md)", href => ({ href: `#/questions?file=${href}`, internal: true })))
+      .toContain('href="#/questions?file=notes.md" class="qref"');
+  });
+
+  it("keeps duplicate anchors distinct, rebases posts, and confines review and activity counts", () => {
+    const primary = "library/interviews/knowledge.md", secondary = "library/other/bank.md";
+    const postsFiles = [{ repoPath: "library/interviews/posts.md", text:
+      `## 2026-11-26 Interview\n1. From first → [question](knowledge.md#${qid})\n2. From second → [question](../other/bank.md#${qid})` }];
+    const banks = [
+      { repoPath: primary, relPath: "interviews/knowledge.md", knowledgeText: DEMO_KNOWLEDGE_MD, postsFiles },
+      { repoPath: secondary, relPath: "other/bank.md", knowledgeText: DEMO_KNOWLEDGE_MD, postsFiles },
+    ];
+    const merged = mergeMultiBankLibraries(banks, primary);
+    expect(merged.questions).toHaveLength(16);
+    expect(merged.byId.size).toBe(16);
+    expect(merged.posts).toHaveLength(1);
+    const duplicate = merged.questions.find(q => q.sourcePath === secondary && q.sourceId === qid)!;
+    expect(duplicate.id).not.toBe(qid);
+    expect(merged.byId.get(qid)).toMatchObject({ sourcePath: primary, freq: 1, asks: [{ post: 0, ask: "From first" }] });
+    expect(duplicate).toMatchObject({ freq: 1, asks: [{ post: 0, ask: "From second" }], path: ["other/bank", "1. 后端开发", "1.1 Java"] });
+    const firstOnly = mergeMultiBankLibraries([banks[0]], primary);
+    expect(firstOnly.tree).toEqual(lib.tree);
+    expect(Object.values(buildDeck(firstOnly.questions)).flat().every(q => q.sourcePath === primary)).toBe(true);
+    expect(firstOnly.posts[0].sections.flatMap(section => section.items).map(item => item.ids[0])).toEqual([qid, duplicate.id]);
+    const secondOnly = mergeMultiBankLibraries([banks[1]], primary);
+    expect(secondOnly.byId.has(duplicate.id)).toBe(true);
+    const events = { since: date, events: [qid, duplicate.id].map(id => ({ date, id, at: date, type: "graded" as const })) };
+    expect(collect(firstOnly, events, [], rangeOf("day", date)).learned.map(item => item.id)).toEqual([qid]);
+    expect(dailyCounts(firstOnly, events, []).get(date)?.learned).toBe(1);
+    const pending = operation({ targetPath: primary });
+    expect(compactPendingOps([pending], operation({ type: "undo", opId: "undo", targetPath: secondary }))).toHaveLength(2);
+  });
+
+  it("routes Track B dedupe matches back to the secondary bank and its relative link", () => {
+    const original = "library/extra/bank.md";
+    const id = `${encodeURIComponent(original)}::${qid}`;
+    const result = applyImportToMarkdown(DEMO_KNOWLEDGE_MD, DEMO_POSTS_MD,
+      { ...stage1, matched: [{ existingId: id, ask: "How does it split?" }], newQuestions: [] }, [], "knowledge.md",
+      new Map([[original, { text: DEMO_KNOWLEDGE_MD, file: "../extra/bank.md", matches: [{ id, anchor: qid }] }]]));
+    expect(result.matchedIds).toEqual([id]);
+    expect(result.knowledgeText).toBe(DEMO_KNOWLEDGE_MD);
+    expect(result.bankTexts?.get(original)).toContain("How does it split?");
+    expect(result.postsText).toContain(`(../extra/bank.md#${qid})`);
+  });
+
+  it("uses one cache read per revision, isolates scope, and reopens an offline-cached folder", async () => {
+    const revisions = new Map([["library/AI/a.md", "a"], ["library/AI/Nested/b.md", "a"]]);
+    const adapter = createStorageAdapter(DEFAULT_DEVICE_SETTINGS);
+    const read = vi.spyOn(adapter, "readText").mockImplementation(async path => {
+      const sha = revisions.get(path);
+      return sha ? { path, sha, text: sha + path, size: 20 } : null;
+    });
+    const first = file("AI/a.md");
+    const second = file("AI/Nested/b.md");
+    expect(await Promise.all([readTextCached(adapter, "scope1", first), readTextCached(adapter, "scope1", first)]))
+      .toEqual(["alibrary/AI/a.md", "alibrary/AI/a.md"]);
+    expect(read).toHaveBeenCalledTimes(1);
+    await readTextCached(adapter, "scope2", first);
+    expect(read).toHaveBeenCalledTimes(2);
+    await expect(readTextCached(adapter, "scope1", { ...first, sha: "b" })).rejects.toThrow("文档已更新");
+    expect(await getCachedLibraryText("scope1", { ...first, sha: "b" })).toBeUndefined();
+    revisions.set(first.repoPath, "b");
+    const tree = buildLibraryTree([{ ...first, sha: "b" }, second], DEMO_WORKSPACE.library!);
+    const progress = vi.fn();
+    await cacheFolderForOffline(adapter, "scope1", tree, progress);
+    expect(progress.mock.calls).toEqual([[0, 2], [1, 2], [2, 2]]);
+    expect(read).toHaveBeenCalledTimes(5);
+    read.mockRejectedValue(new Error("offline"));
+    expect(await readTextCached(adapter, "scope1", second)).toBe("alibrary/AI/Nested/b.md");
+    expect(await readTextCached(adapter, "scope1", { ...first, sha: "b" })).toBe("blibrary/AI/a.md");
+    expect(read).toHaveBeenCalledTimes(5);
+    expect(libraryFile("library", "library2/AI.md", "sha", 0)).toBeUndefined();
   });
 });
 
@@ -409,6 +547,34 @@ describe("storage adapters", () => {
     await expect(adapter.writeText("large.md", topic + "\n", "update", "large-old")).resolves.toEqual({ sha: "new-blob", commitSha: "new-commit" });
   });
 
+  it("lists GitHub Markdown from one recursive request per workspace load", async () => {
+    const branch = "work/notes";
+    let revision = "first";
+    const fetchImpl = vi.fn<FetchImpl>(async url => {
+      const path = new URL(String(url));
+      if (path.pathname.endsWith("/contents/workspace.json")) return response(textFile("workspace.json", JSON.stringify(DEMO_WORKSPACE)));
+      expect(path.pathname).toBe("/repos/example/notes/git/trees/work%2Fnotes");
+      expect(path.search).toBe("?recursive=1");
+      return response({ tree: [
+        { type: "blob", path: "library/AI/笔记.MD", sha: revision, size: 17 },
+        { type: "blob", path: "library/.private/note.md", sha: "hidden", size: 1 },
+        { type: "blob", path: "library2/note.md", sha: "outside", size: 1 },
+        { type: "blob", path: "library/AI/image.png", sha: "image", size: 1 },
+        { type: "blob", mode: "120000", path: "library/AI/link.md", sha: "symlink", size: 1 },
+        { type: "tree", path: "library/AI/file.md", sha: "tree" },
+      ] });
+    });
+    const adapter = new GitHubStorageAdapter({ ...github, branch }, fetchImpl);
+    const first = await Promise.all([adapter.listTree("library"), adapter.listTree("library/AI")]);
+    expect(first).toEqual([[{ repoPath: "library/AI/笔记.MD", relPath: "AI/笔记.MD", name: "笔记.MD", sha: "first", size: 17 }],
+      [{ repoPath: "library/AI/笔记.MD", relPath: "笔记.MD", name: "笔记.MD", sha: "first", size: 17 }]]);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    revision = "second";
+    await adapter.loadWorkspace();
+    expect((await adapter.listTree("library"))[0].sha).toBe("second");
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+  });
+
   it("initializes a workspace idempotently and leaves existing files intact", async () => {
     const files = new Map<string, string>();
     const fetchImpl = vi.fn<FetchImpl>(async (url, init) => {
@@ -428,7 +594,8 @@ describe("storage adapters", () => {
     expect((await adapter.initSkeleton("Shared")).created).toEqual([
       "workspace.json", "questions/knowledge.md", "questions/posts.md", "profile/projects.json", "diary/lens-state.json", "meta/activity.json",
     ]);
-    expect((await adapter.loadWorkspace()).name).toBe("Shared");
+    expect(await adapter.loadWorkspace()).toMatchObject({ name: "Shared", library: { root: "questions", defaultReviewable: false,
+      reviewRules: { "knowledge.md": true } } });
     expect((await adapter.initSkeleton("Different")).created).toEqual([]);
     expect((await adapter.loadWorkspace()).name).toBe("Shared");
   });
@@ -459,6 +626,10 @@ describe("storage adapters", () => {
       const path = new URL(String(url));
       if (path.pathname === "/api/workspace") return response(DEMO_WORKSPACE);
       if (path.pathname === "/api/list") return response({ entries: [] });
+      if (path.pathname === "/api/tree") {
+        expect(path.searchParams.get("path")).toBe("题库/面经");
+        return response({ files: [{ relPath: "笔记.md", repoPath: "题库/面经/笔记.md", name: "笔记.md", sha: "digest", size: 3 }] });
+      }
       if (path.pathname === "/api/project") return response({ files: DEMO_PROJECT_DOCS[0].files, assets: ["a.png"] });
       if (path.pathname === "/api/sync/status") return response({ enabled: true, lastAction: "ready" });
       if (path.pathname === "/api/sync/push") return response({ ok: true, pushed: true, message: "pushed", status: { enabled: true, lastCommit: "commit" } });
@@ -473,6 +644,7 @@ describe("storage adapters", () => {
     });
     const adapter = new LocalCompanionAdapter({ baseUrl: "http://localhost:8765/", autoRefresh: true }, { fetchImpl });
     expect(await adapter.testConnection()).toMatchObject({ ok: true, questionCount: 8 });
+    expect(await adapter.listTree("题库/面经")).toEqual([{ relPath: "笔记.md", repoPath: "题库/面经/笔记.md", name: "笔记.md", sha: "digest", size: 3 }]);
     expect(await adapter.applyReviewOps(DEMO_WORKSPACE.paths.knowledge, [operation()])).toMatchObject({ sha: "after" });
     expect((await adapter.loadProjectDoc(DEMO_WORKSPACE.projects[0])).assetUrl("a.png")).toContain("/api/project-asset?");
     expect(await adapter.syncNow()).toMatchObject({ updated: true });
@@ -482,6 +654,13 @@ describe("storage adapters", () => {
   it("persists demo imports, reviews, profiles, diary, and project docs across instances", async () => {
     const adapter = createStorageAdapter(DEFAULT_DEVICE_SETTINGS);
     const workspace = await adapter.loadWorkspace();
+    const tree = buildLibraryTree(await adapter.listTree(workspace.library!.root), workspace.library!);
+    const docs = libraryFiles(tree);
+    expect(docs.map(file => [file.relPath, file.kind, file.reviewable])).toEqual([
+      ["面经/真题-按帖子.md", "posts-index", false], ["面经/真题-按知识点.md", "card-bank", true],
+      ["八股笔记/AI/Agent架构笔记.md", "doc", false], ["八股笔记/Redis原理精讲.md", "doc", false], ["wiki/分布式一致性速查.md", "doc", false],
+    ]);
+    await adapter.saveWorkspace({ ...workspace, library: setReviewRule(workspace.library!, "八股笔记/AI", true) });
     expect(await adapter.testConnection()).toMatchObject({ questionCount: 8 });
     const first = await runTrackBStage1(DEFAULT_DEVICE_SETTINGS, { rawText: "1. 如何选择虚拟线程？", postDate: date, lib, profiles: [] });
     const drafts = await runTrackBStage2(DEFAULT_DEVICE_SETTINGS, { drafts: first.newQuestions, profiles: [] });
@@ -492,6 +671,7 @@ describe("storage adapters", () => {
     await adapter.writeText(workspace.paths.profiles, '{"profiles":[]}', "profiles");
     await adapter.writeText(workspace.paths.diaryState, '{"entries":[]}', "diary");
     const reopened = createStorageAdapter(DEFAULT_DEVICE_SETTINGS);
+    expect((await reopened.loadWorkspace()).library?.reviewRules["八股笔记/AI"]).toBe(true);
     expect((await reopened.readText(workspace.paths.knowledge))?.text).toContain(operation().line);
     expect((await reopened.readText(workspace.paths.posts))?.text).toContain(result.addedIds[0]);
     expect((await reopened.readText(workspace.paths.profiles))?.text).toBe('{"profiles":[]}');

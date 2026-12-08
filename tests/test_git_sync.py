@@ -168,6 +168,26 @@ class GitSyncTests(unittest.TestCase):
         self.assertEqual(git(self.desktop, "status", "--porcelain"), "")
         self.assertFalse((self.desktop / ".git" / "rebase-merge").exists())
 
+    def test_conflicting_reviews_merge_in_multiple_banks(self):
+        nested = "题库/面经/补充.md"
+        (self.desktop / nested).parent.mkdir(parents=True)
+        write(self.desktop / nested, BASE)
+        git(self.desktop, "add", "--", nested)
+        git(self.desktop, "commit", "-m", "add secondary bank")
+        git(self.desktop, "push", "origin", "main")
+        git(self.phone, "pull", "--ff-only", "origin", "main")
+        for path in (KNOWLEDGE, nested):
+            write(self.desktop / path, DESKTOP)
+            write(self.phone / path, PHONE)
+        git(self.phone, "add", "-A")
+        git(self.phone, "commit", "-m", "phone reviews both banks")
+        git(self.phone, "push", "origin", "main")
+        result = self.manager(watchScope="repo", watchGlobs=["**/*"]).sync_push()
+        self.assertTrue(result["ok"] and result["merged"] and result["pushed"], result)
+        for path in (KNOWLEDGE, nested):
+            self.assertEqual((self.desktop / path).read_bytes(), MERGED.encode())
+        self.assertEqual(git(self.desktop, "status", "--porcelain"), "")
+
     def test_flush_commits_only_watched_files_even_with_binary_staged(self):
         manager = self.manager(debounceSeconds=1000)
         manager.start()
@@ -360,15 +380,53 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(config["schemaVersion"], 1)
         self.assertEqual(config["paths"]["knowledge"], "questions/knowledge.md")
+        self.assertEqual(config["library"], {"root": "questions", "defaultReviewable": False, "reviewRules": {"knowledge.md": True}})
         self.assertEqual(config["projects"][0]["root"], "legacy-docs")
         self.assertEqual(config["projects"][0]["pages"][0]["file"], "legacy-docs/index.html")
         config["name"] = "A shared workspace"
+        config["library"]["reviewRules"].update({"AI": False, "AI/Agent.md": True})
         self.assertEqual(self.request("POST", "/api/workspace", config, authorized=False)[0], 403)
         self.assertEqual(self.request("POST", "/api/workspace", config, origin="https://example.invalid")[0], 403)
         self.assertEqual(self.request("POST", "/api/workspace", config)[0], 200)
         self.assertEqual(self.request("GET", "/api/workspace"), (200, config))
         self.assertEqual(json.loads((self.repo / "workspace.json").read_text(encoding="utf-8")), config)
         self.manager.notify_review_write.assert_called_once()
+
+    def test_tree_lists_nested_markdown_with_exact_file_digests(self):
+        raw = "\ufeff# 题库\r\n第二行\r\n".encode("utf-8")
+        for path in ("AI/Agent.MD", "AI/deep/Redis.md", ".hidden/secrets.md", "AI/.hidden.md", "AI/other.txt"):
+            target = self.notes / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(raw)
+        write(self.repo / "outside.md", "different root")
+        expected = [{"relPath": path, "repoPath": "questions/" + path, "name": Path(path).name,
+                     "sha": hashlib.sha256(raw).hexdigest(), "size": len(raw)} for path in ("AI/Agent.MD", "AI/deep/Redis.md")]
+        self.assertEqual(self.get_path("/api/tree", "questions"), (200, {"files": expected}))
+        self.assertEqual(self.get_path("/api/tree", "questions/AI/deep")[1]["files"][0]["relPath"], "Redis.md")
+        self.assertEqual(self.get_path("/api/tree", "questions/missing"), (200, {"files": []}))
+        self.assertEqual(len(self.get_path("/api/tree", "")[1]["files"]), 3)
+        for path in ("../outside", "questions/../../outside", str(self.root), "questions\\..", ".git", "questions/AI:stream",
+                     "questions/NUL", "questions/NUL.md", "questions/\x00file"):
+            with self.subTest(path=path):
+                self.assertIn(self.get_path("/api/tree", path)[0], (400, 403))
+
+    def test_review_and_undo_target_the_supplied_bank_with_the_same_anchor(self):
+        text = BASE.replace("- 答案：", "- 得分点（2）：first｜second\r\n- 答案：")
+        write(self.notes / "knowledge.md", text)
+        nested = self.notes / "AI" / "额外题库.md"
+        nested.parent.mkdir()
+        write(nested, text)
+        review = {"id": "redis", "file": "questions/AI/额外题库.md", "line": "2026-12-07 2/2", "points": 2,
+                  "expectStatus": "🟡", "status": "✅"}
+        for bad in ("../outside.md", "questions/NUL.md", "questions/AI/额外题库.md:stream", "questions/AI", "questions/unknown.md"):
+            with self.subTest(file=bad):
+                self.assertIn(self.request("POST", "/api/review", dict(review, file=bad))[0], (400, 403, 404))
+        self.assertEqual(self.request("POST", "/api/review", review)[0], 200)
+        self.assertEqual((self.notes / "knowledge.md").read_bytes(), text.encode())
+        self.assertIn("- 复习：2026-12-07 2/2\r\n- 得分点".encode(), nested.read_bytes())
+        self.assertEqual(self.request("POST", "/api/review/undo", dict(review, prevStatus="🟡"))[0], 200)
+        self.assertEqual(nested.read_bytes(), text.encode())
+        self.assertEqual(self.manager.notify_review_write.call_count, 2)
 
     def test_file_round_trip_sha_and_directory_listing(self):
         path = "questions/中文.md"

@@ -206,7 +206,7 @@ export function compactPendingOps(ops: readonly ReviewOp[], newOp: ReviewOp, { l
   if (newOp.type === "undo") {
     for (let i = list.length - 1; i >= 0; i--) {
       const op = list[i];
-      if (op.type === "append" && op.qid === newOp.qid && op.line === newOp.line && !locked.has(op.opId)) {
+      if (op.type === "append" && op.targetPath === newOp.targetPath && op.qid === newOp.qid && op.line === newOp.line && !locked.has(op.opId)) {
         list.splice(i, 1);
         return list;
       }

@@ -1,8 +1,8 @@
 import {
   buildDeck, buildFirstPassDeck, collect, dailyCounts, generateKnowledgeList, heatmapGrid, knowledgeItems, LEVEL_LABEL, level,
-  pointStats, projectExams, rangeOf, render as renderMd, reviewStats, schedule, setLinkResolver, STATUS_ORDER, streak,
-  summaryText, todayStr, topics, CIRCLED,
-  type Question, type TreeNode,
+  inline, libraryFiles, libraryParent, pointStats, projectExams, rangeOf, render as renderMd,
+  reviewStats, schedule, setReviewRule, STATUS_ORDER, streak, summaryText, todayStr, topics, CIRCLED,
+  type LibraryNode, type Question, type TreeNode,
 } from "../../core";
 import {
   copyText, debounce, errText, esc, ICONS, STATUS_META, statusBadge,
@@ -12,6 +12,7 @@ import { cachedParsedProjects } from "../projects/index";
 
 type Tab = "browse" | "queue" | "posts" | "stats";
 const TABS: Array<[Tab, string]> = [["browse", "题库"], ["queue", "复习队列"], ["posts", "面经帖子"], ["stats", "学习总结"]];
+const SEARCH_SCOPES = [["all", "全部"], ["review", "仅复习库"], ["docs", "仅笔记文档"]] as const;
 
 const ui = {
   tab: "browse" as Tab,
@@ -21,6 +22,11 @@ const ui = {
   recite: false,
   path: [] as string[],
   selectedId: "",
+  libraryPath: "",
+  libraryExpanded: true,
+  openFolders: new Set<string>(),
+  searchScope: "all" as typeof SEARCH_SCOPES[number][0],
+  noteRecite: false,
   openNodes: new Set<string>(),
   treeDrawer: false,
   limit: 200,
@@ -40,6 +46,9 @@ const hay = (q: Question) => {
 
 const pathKey = (parts: readonly string[]) => parts.join(" › ");
 const pathStartsWith = (q: Question, prefix: readonly string[]) => prefix.every((p, i) => q.path[i] === p);
+const fileLabel = (name: string) => name.replace(/\.md$/i, "");
+const inside = (path: string, scope: string) => !scope || path === scope || path.startsWith(scope + "/");
+const fileIcon = (node: LibraryNode) => ({ "card-bank": "🃏", "posts-index": "📑", doc: "📄" }[node.kind ?? "doc"]);
 
 function dueLabel(q: Question): string {
   const s = schedule(q.reviews);
@@ -50,16 +59,30 @@ function dueLabel(q: Question): string {
 }
 
 export function mountQuestions(root: HTMLElement, ctx: AppContext, route: Route): ModuleInstance {
-  const lib = () => ctx.state.lib;
+  const lib = () => ctx.state.reviewLib;
+  const browse = () => ctx.state.browseLib;
+  const tree = () => ctx.state.libraryTree;
+  const nodes = new Map<string, LibraryNode>();
+  const loadingFiles = new Map<string, Promise<unknown>>();
+  const errors = new Map<string, string>();
+  let adapter = ctx.state.adapter;
+  let anchor = "";
+  let scopeBusy = false;
+  let offlineProgress: string | undefined;
+  let active = true;
 
-  setLinkResolver(href => {
-    const m = href.match(/#([^#\s]+)$/);
-    if (m) {
-      const id = decodeURIComponent(m[1]);
-      if (lib().byId.has(id)) return { href: `#/questions?id=${encodeURIComponent(id)}`, internal: true };
+  function indexTree(items: LibraryNode[]) {
+    for (const node of items) {
+      nodes.set(node.repoPath, node);
+      if (node.children) indexTree(node.children);
     }
-    return { href, internal: false };
-  });
+  }
+  indexTree(tree());
+  const selection = () => nodes.get(ui.libraryPath);
+  const useReader = () => {
+    const node = selection();
+    return !!ui.libraryPath && (!node || node.type === "file" && node.kind !== "card-bank");
+  };
 
   root.innerHTML = `
     <div class="mod-head">
@@ -95,9 +118,41 @@ export function mountQuestions(root: HTMLElement, ctx: AppContext, route: Route)
 
   /* ───── 浏览 ───── */
 
+  function scopePill(node: LibraryNode): string {
+    if (node.kind === "posts-index") return `<span class="scope-pill scope-index">索引</span>`;
+    const hint = node.inherited ? node.matchedRule !== undefined ? `继承：${node.matchedRule || "知识库"}` : "继承默认设置" : "已单独设置";
+    return `<button class="scope-pill ${node.inherited ? "inherited" : "explicit"}" data-library-rule="${esc(node.repoPath)}"
+      aria-pressed="${node.reviewable}" aria-label="${esc(node.name)} ${node.reviewable ? "移出" : "加入"}复习范围"
+      title="${esc(hint)}" ${scopeBusy ? "disabled" : ""}>${node.reviewable ? "🃏 复习" : "📖 仅读"}</button>
+      ${node.explicitRule !== undefined ? `<button class="scope-reset" data-library-reset="${esc(node.repoPath)}"
+        title="恢复继承" aria-label="${esc(node.name)} 恢复继承" ${scopeBusy ? "disabled" : ""}>↺</button>` : ""}`;
+  }
+
+  function libraryHTML(): string {
+    const walk = (items: LibraryNode[]): string => items.map(node => {
+      const folder = node.type === "dir";
+      const open = folder && ui.openFolders.has(node.repoPath);
+      return `<li>
+        <div class="tree-row library-row ${ui.libraryPath === node.repoPath ? "active" : ""}">
+          ${folder ? `<button class="tree-toggle ${open ? "open" : ""}" data-library-expand="${esc(node.repoPath)}" aria-expanded="${open}" aria-label="${esc(node.name)}">▸</button>` : ""}
+          <button class="tree-label" data-library-open="${esc(node.repoPath)}" title="${esc(node.relPath)}">
+            ${folder ? "📁" : fileIcon(node)} ${esc(folder ? node.name : fileLabel(node.name))}</button>
+          ${folder ? `<span class="tree-n" title="文档数">${libraryFiles(node.children ?? []).length}</span>` : ""}
+          ${scopePill(node)}
+        </div>
+        ${open ? `<ul>${walk(node.children ?? [])}</ul>` : ""}
+      </li>`;
+    }).join("");
+    return `<div class="tree-head library-head">
+      <button class="tree-toggle ${ui.libraryExpanded ? "open" : ""}" data-library-expand-root aria-expanded="${ui.libraryExpanded}" aria-label="知识库目录">▸</button>
+      <button class="tree-label all ${ui.libraryPath ? "" : "active"}" data-library-open="">知识库目录</button>
+      <button class="btn ghost sm library-close" data-close-tree aria-label="关闭目录">×</button>
+    </div>${ui.libraryExpanded ? `<ul class="tree library-tree">${walk(tree())}</ul>` : ""}`;
+  }
+
   function treeCounts(): Map<string, number> {
     const counts = new Map<string, number>();
-    for (const q of lib().questions) {
+    for (const q of browse().questions.filter(inLibraryScope)) {
       for (let i = 1; i <= q.path.length; i++) {
         const k = pathKey(q.path.slice(0, i));
         counts.set(k, (counts.get(k) ?? 0) + 1);
@@ -125,14 +180,21 @@ export function mountQuestions(root: HTMLElement, ctx: AppContext, route: Route)
         ${hasKids && open ? `<ul>${walk(node.children, parts, depth + 1)}</ul>` : ""}
       </li>`;
     }).join("");
-    return `<div class="tree-head"><button class="tree-label all ${ui.path.length ? "" : "active"}" data-tree-path="[]">全部题目</button><span class="tree-n">${lib().questions.length}</span></div>
-      <ul class="tree">${walk(lib().tree, [], 0)}</ul>`;
+    const count = browse().questions.filter(inLibraryScope).length;
+    return `${libraryHTML()}${count ? `<div class="tree-head library-categories"><button class="tree-label all ${ui.path.length ? "" : "active"}" data-tree-path="[]">题目分类</button><span class="tree-n">${count}</span></div>
+      <ul class="tree">${walk(browse().tree, [], 0)}</ul>` : ""}`;
+  }
+
+  function inLibraryScope(q: Question): boolean {
+    const folder = selection();
+    return inside(q.sourcePath ?? "", folder?.repoPath ?? "");
   }
 
   function filtered(): Question[] {
     const term = ui.search.trim().toLowerCase();
     const terms = term ? term.split(/\s+/) : [];
-    return lib().questions.filter(q =>
+    if (ui.searchScope === "docs" || useReader()) return [];
+    return browse().questions.filter(q => inLibraryScope(q) && (ui.searchScope !== "review" || lib().byId.has(q.id)) &&
       (!ui.statuses.size || ui.statuses.has(q.status)) &&
       (!ui.highFreq || q.freq >= 2) &&
       (!ui.path.length || pathStartsWith(q, ui.path)) &&
@@ -140,20 +202,42 @@ export function mountQuestions(root: HTMLElement, ctx: AppContext, route: Route)
   }
 
   function listHTML(items: Question[]): string {
-    if (!lib().questions.length) {
+    const term = ui.search.trim().toLowerCase();
+    const words = term ? term.split(/\s+/) : [];
+    const results = !term && (ui.searchScope === "review" || !ui.libraryPath && ui.searchScope !== "docs") ? [] :
+      libraryFiles(tree()).filter(node => {
+        if (!term && !inside(node.repoPath, ui.libraryPath)) return false;
+        if (ui.searchScope === "review" && !(node.reviewable && node.kind === "card-bank")) return false;
+        if (ui.searchScope === "docs" && node.kind !== "doc" || !term && node.kind === "card-bank") return false;
+        const text = node.kind === "card-bank" ? "" : ctx.state.docCache.get(node.repoPath)?.text ?? "";
+        const haystack = `${node.relPath}\n${text}`.toLowerCase();
+        return words.every(word => haystack.includes(word));
+      });
+    const docs = results.length ? `<ul class="q-items library-results">${results.map(node => `<li>
+      <button class="q-item" data-library-open="${esc(node.repoPath)}"><span aria-hidden="true">${fileIcon(node)}</span>
+        <span class="qi-main"><span class="qi-title">${esc(fileLabel(node.name))}</span><span class="qi-sub">${esc(libraryParent(node.relPath))}</span></span></button></li>`).join("")}</ul>` : "";
+    if (ui.libraryPath && loadingFiles.has(ui.libraryPath) && !items.length && !docs) return `<p class="library-status" role="status">正在加载文档…</p>`;
+    if (ui.libraryPath && errors.has(ui.libraryPath) && !items.length && !docs) return `<p class="library-status">${esc(errors.get(ui.libraryPath))} <button class="link-btn" data-library-retry>重试</button></p>`;
+    if (!browse().questions.length && !docs && !tree().length && !term) {
       return ctx.state.loading ? `<div class="skeleton-list">${"<div class='sk'></div>".repeat(6)}</div>`
         : `<div class="empty-state"><h3>题库还是空的</h3><p>去「导入」把第一篇面经变成题目吧。</p><button class="btn primary" data-go="import">去导入</button></div>`;
     }
-    if (!items.length) return `<div class="empty-state"><p>没有匹配的题目</p><button class="btn" data-clear-filters>清除筛选</button></div>`;
+    if (!items.length) return docs || `<div class="empty-state"><p>没有匹配的题目或文档</p><button class="btn" data-clear-filters>清除筛选</button></div>`;
     const shown = items.slice(0, ui.limit);
-    return `<ul class="q-items">${shown.map(q => `
+    return `${docs}<ul class="q-items">${shown.map(q => `
       <li><button class="q-item ${q.id === ui.selectedId ? "active" : ""}" data-qid="${esc(q.id)}">
         <span class="qi-status">${statusBadge(q.status)}</span>
         <span class="qi-main"><span class="qi-title">${esc(q.title)}</span>
-          <span class="qi-sub"><code>${esc(q.id)}</code>${q.path.length ? `<span class="qi-path">${esc(q.path.slice(1).join(" › ") || q.path[0])}</span>` : ""}</span></span>
+          <span class="qi-sub"><code>${esc(q.sourceId ?? q.id)}</code>${q.path.length ? `<span class="qi-path">${esc(q.path.slice(1).join(" › ") || q.path[0])}</span>` : ""}</span></span>
         <span class="qi-side">${q.freq >= 2 ? `<span class="freq hot" title="出现 ${q.freq} 次">×${q.freq}</span>` : q.freq ? `<span class="freq">×${q.freq}</span>` : ""}${dueLabel(q)}</span>
       </button></li>`).join("")}</ul>
       ${items.length > shown.length ? `<button class="btn block" data-more>再显示 ${Math.min(200, items.length - shown.length)} 题（共 ${items.length}）</button>` : ""}`;
+  }
+
+  function browseOnly(node: LibraryNode | undefined): string {
+    if (node?.kind !== "card-bank" || node.reviewable) return "";
+    return `<div class="library-scope-note">当前文件未计入复习范围，仅浏览模式 · <button class="link-btn"
+      data-library-rule="${esc(node.repoPath)}" ${scopeBusy ? "disabled" : ""}>加入复习</button></div>`;
   }
 
   function detailHTML(q: Question | undefined): string {
@@ -163,7 +247,8 @@ export function mountQuestions(root: HTMLElement, ctx: AppContext, route: Route)
     }
     const stats = pointStats(q);
     const s = schedule(q.reviews);
-    const posts = lib().posts;
+    const posts = browse().posts;
+    const resolve = ctx.libraryLinkResolver(q.sourcePath ?? ctx.state.workspace.paths.knowledge);
     const blur = ui.recite ? "recite-blur" : "";
     const points = q.points.length ? `<ol class="points">${q.points.map((p, i) => {
       const st = stats[i];
@@ -180,21 +265,22 @@ export function mountQuestions(root: HTMLElement, ctx: AppContext, route: Route)
       <div class="detail-top"><button class="btn ghost sm detail-back" data-close-detail>${ICONS.back}<span>返回列表</span></button>
         <div class="crumbs">${q.path.map(esc).join(" <span>›</span> ")}</div></div>
       <h1 class="q-title">${esc(q.title)}</h1>
-      <div class="badges">${statusBadge(q.status)}<code class="badge">${esc(q.id)}</code>
+      ${browseOnly(nodes.get(q.sourcePath ?? ""))}
+      <div class="badges">${statusBadge(q.status)}<code class="badge">${esc(q.sourceId ?? q.id)}</code>
         ${q.freq ? `<span class="badge ${q.freq >= 2 ? "hot" : ""}">出现 ${q.freq} 次</span>` : ""}
         ${q.project ? `<span class="badge">🧩 ${esc(q.project)}</span>` : ""}
         ${s.isNew ? `<span class="badge">新题</span>` : `<span class="badge" title="上次 ${esc(s.last)}">档位 ${s.level} · 下次 ${esc(s.due)}</span>`}
       </div>
       <div class="row-actions">
-        <button class="btn primary" data-drill="${esc(q.id)}" ${q.points.length ? "" : "disabled"}>${ICONS.cards}<span>单题练习</span></button>
+        ${lib().byId.has(q.id) ? `<button class="btn primary" data-drill="${esc(q.id)}" ${q.points.length ? "" : "disabled"}>${ICONS.cards}<span>单题练习</span></button>` : ""}
         <button class="btn" data-toggle-recite>${ui.recite ? "退出背诵模式" : "背诵模式"}</button>
-        <button class="btn ghost" data-copy-id="${esc(q.id)}">${ICONS.copy}<span>复制题号</span></button>
+        <button class="btn ghost" data-copy-id="${esc(q.sourceId ?? q.id)}">${ICONS.copy}<span>复制题号</span></button>
       </div>
       ${q.variants.length ? `<section class="d-sec"><h3>原问法</h3><ul class="variants">${q.variants.map(v => `<li>${esc(v)}</li>`).join("")}</ul></section>` : ""}
       <section class="d-sec"><h3>得分点 <span class="muted small">（右侧为历史命中率）</span></h3>${points}</section>
       <section class="d-sec"><h3>答案</h3>
-        ${q.answer ? `<div class="md answer ${blur}" tabindex="0" ${ui.recite ? `title="点击显示答案"` : ""}>${renderMd(q.answer)}</div>` : `<p class="muted">暂无答案</p>`}
-        ${q.extra.length ? `<div class="md extra">${renderMd(q.extra.join("\n"))}</div>` : ""}
+        ${q.answer ? `<div class="md answer ${blur}" tabindex="0" ${ui.recite ? `title="点击显示答案"` : ""}>${renderMd(q.answer, resolve)}</div>` : `<p class="muted">暂无答案</p>`}
+        ${q.extra.length ? `<div class="md extra">${renderMd(q.extra.join("\n"), resolve)}</div>` : ""}
       </section>
       ${q.sources.length ? `<section class="d-sec"><h3>来源</h3><ul class="sources">${q.sources.map(x => `<li>${esc(x)}</li>`).join("")}</ul></section>` : ""}
       ${asks ? `<section class="d-sec"><h3>在面经中的问法</h3>${asks}</section>` : ""}
@@ -202,31 +288,85 @@ export function mountQuestions(root: HTMLElement, ctx: AppContext, route: Route)
     </article>`;
   }
 
+  function offlineButton(folder: string): string {
+    return `<button class="btn sm" data-library-offline="${esc(folder)}" ${offlineProgress ? "disabled" : ""}>离线缓存本目录</button>
+      ${offlineProgress ? `<span class="muted small" role="status">${esc(offlineProgress)}</span>` : ""}`;
+  }
+
+  function readerHTML(): string {
+    const node = selection();
+    const note = node && ctx.state.docCache.get(node.repoPath)?.parsedDoc;
+    const error = errors.get(ui.libraryPath);
+    const resolve = ctx.libraryLinkResolver(ui.libraryPath);
+    const markdown = (text: string) => renderMd(text, resolve);
+    const header = `<div class="detail-top"><button class="btn ghost sm" data-close-reader>${ICONS.back}<span>返回列表</span></button>
+      <button class="btn ghost sm tree-btn" data-open-tree>${ICONS.filter}<span>知识库目录</span></button>
+      <div class="crumbs">${esc(fileLabel(node?.relPath ?? ui.libraryPath).split("/").join(" / "))}</div></div>`;
+    if (!note) return `<article class="note-reader">${header}<p class="library-status" role="status">${error ? `${esc(error)} <button class="link-btn" data-library-retry>重试</button>` :
+      !node && !ctx.state.loading ? "找不到文档" : "正在加载文档…"}</p></article>`;
+    const hasRecite = note.sections.some(section => section.hasReciteBlocks);
+    return `<article class="note-reader">${header}
+      <h1 class="q-title">${inline(note.title, resolve)}</h1>
+      <div class="row-actions note-actions">${scopePill(node!)}
+        ${hasRecite ? `<button class="btn sm" data-note-recite aria-pressed="${ui.noteRecite}">${ui.noteRecite ? "退出背诵模式" : "背诵模式"}</button>` : ""}
+        ${offlineButton(libraryParent(note.repoPath))}</div>
+      <div class="note-layout">
+        ${note.sections.length ? `<details class="note-toc" ${window.innerWidth >= 960 ? "open" : ""}>
+          <summary>章节目录</summary><ul>${note.sections.map(section => `<li class="toc-level-${section.level}">
+          <button class="link-btn" data-note-jump="${esc(section.id)}">${esc(section.title)}</button></li>`).join("")}</ul></details>` : ""}
+        <div class="note-content md">${markdown(note.introMarkdown)}
+          ${note.sections.map(section => `<section id="${esc(section.id)}" data-note-section="${esc(section.id)}">
+            <h${section.level}>${inline(section.title, resolve)}</h${section.level}>
+            ${ui.noteRecite && section.hasReciteBlocks ? `${markdown(section.promptMarkdown ?? "")}${section.answerBlocks?.map(block =>
+              /^(?:纠错要点|口述版|答案|解析)/.test(block.label)
+                ? `<details class="note-answer"><summary>${inline(block.label, resolve)}</summary>${markdown(block.markdown)}</details>`
+                : `<h4>${inline(block.label, resolve)}</h4>${markdown(block.markdown)}`).join("") ?? ""}` : markdown(section.markdown)}
+          </section>`).join("")}
+        </div>
+      </div>
+    </article>`;
+  }
+
+  const drillable = (q: Question) => q.points.length > 0 && lib().byId.has(q.id);
+
+  function listCount(items: Question[]): string {
+    return `${items.length} 道题${ui.path.length ? ` · ${esc(pathKey(ui.path))}` : ""}
+      ${items.some(drillable) ? `<button class="link-btn" data-drill-list>把当前列表做成卡片 →</button>` : ""}`;
+  }
+
   function renderBrowse() {
     const items = filtered();
-    const selected = ui.selectedId ? lib().byId.get(ui.selectedId) : undefined;
-    const chips = STATUS_ORDER.map(s => `<button class="chip ${ui.statuses.has(s) ? "on" : ""}" data-status="${s}" title="${esc(STATUS_META[s]?.label ?? "")}">${s}<span>${lib().questions.filter(q => q.status === s).length}</span></button>`).join("");
-    const pathLabel = ui.path.length ? ui.path[ui.path.length - 1] : "全部分类";
+    const node = selection();
+    const selected = browse().byId.get(ui.selectedId);
+    const reader = useReader();
+    const chips = STATUS_ORDER.map(s => `<button class="chip ${ui.statuses.has(s) ? "on" : ""}" data-status="${s}" title="${esc(STATUS_META[s]?.label ?? "")}">${s}<span>${browse().questions.filter(q => inLibraryScope(q) && q.status === s).length}</span></button>`).join("");
+    const pathLabel = node?.name ? fileLabel(node.name) : ui.path.at(-1) ?? "知识库目录";
+    const leftScroll = body.querySelector(".q-tree")?.scrollTop ?? 0;
     body.innerHTML = `
-      <div class="q-browse ${selected ? "has-detail" : ""} ${ui.treeDrawer ? "tree-open" : ""}">
-        <aside class="q-tree pane" aria-label="分类">${treeHTML()}</aside>
+      <div class="q-browse ${selected || reader ? "has-detail" : ""} ${reader ? "has-reader" : ""} ${ui.treeDrawer ? "tree-open" : ""}">
+        <aside class="q-tree pane" aria-label="知识库目录与分类">${treeHTML()}</aside>
         <div class="tree-scrim" data-close-tree></div>
         <section class="q-list pane">
           <div class="list-tools">
-            <div class="search-box">${ICONS.search}<input id="qSearch" type="search" placeholder="搜索题目、得分点、答案…" value="${esc(ui.search)}" autocomplete="off" enterkeyhint="search"></div>
+            <div class="search-box">${ICONS.search}<input id="qSearch" type="search" placeholder="搜索题目、文件名、已缓存笔记…" value="${esc(ui.search)}" autocomplete="off" enterkeyhint="search"></div>
+            <div class="tool-row" aria-label="搜索范围">${SEARCH_SCOPES.map(([value, label]) =>
+              `<button class="chip ${ui.searchScope === value ? "on" : ""}" data-search-scope="${value}" aria-pressed="${ui.searchScope === value}">${label}</button>`).join("")}</div>
             <div class="tool-row">
               <button class="btn sm tree-btn" data-open-tree>${ICONS.filter}<span class="ellipsis">${esc(pathLabel)}</span></button>
               <button class="chip ${ui.highFreq ? "on" : ""}" data-highfreq title="出现 2 次及以上">🔥 高频</button>
               <button class="chip ${ui.recite ? "on" : ""}" data-toggle-recite title="遮住得分点和答案">🙈 背诵</button>
             </div>
+            ${node?.type === "dir" ? `<div class="library-folder-bar"><strong>${esc(node.name)}</strong>${offlineButton(node.repoPath)}</div>` : ""}
+            ${browseOnly(node)}
             <div class="chips">${chips}</div>
-            <div class="list-count muted small">${items.length} 道题${ui.path.length ? ` · ${esc(pathKey(ui.path))}` : ""}
-              ${items.some(q => q.points.length) ? `<button class="link-btn" data-drill-list>把当前列表做成卡片 →</button>` : ""}</div>
+            <div class="list-count muted small">${listCount(items)}</div>
           </div>
           <div class="list-scroll" id="qList">${listHTML(items)}</div>
         </section>
-        <section class="q-detail pane" id="qDetail">${detailHTML(selected)}</section>
+        <section class="q-detail pane" id="qDetail">${reader ? readerHTML() : detailHTML(selected)}</section>
       </div>`;
+    const sidebar = body.querySelector<HTMLElement>(".q-tree");
+    if (sidebar) sidebar.scrollTop = leftScroll;
     if (selected) body.querySelector(`[data-qid="${CSS.escape(selected.id)}"]`)?.scrollIntoView({ block: "nearest" });
   }
 
@@ -236,21 +376,20 @@ export function mountQuestions(root: HTMLElement, ctx: AppContext, route: Route)
     const items = filtered();
     list.innerHTML = listHTML(items);
     const count = body.querySelector(".list-count");
-    if (count) count.innerHTML = `${items.length} 道题${ui.path.length ? ` · ${esc(pathKey(ui.path))}` : ""}
-      ${items.some(q => q.points.length) ? `<button class="link-btn" data-drill-list>把当前列表做成卡片 →</button>` : ""}`;
+    if (count) count.innerHTML = listCount(items);
   }
 
   function selectQuestion(id: string) {
     ui.selectedId = id;
     if (ui.tab !== "browse") { ui.tab = "browse"; renderAll(); return; }
-    const browse = body.querySelector(".q-browse");
-    if (!browse) return renderBrowse();
-    browse.classList.toggle("has-detail", !!id);
+    const layout = body.querySelector(".q-browse");
+    if (!layout) return renderBrowse();
+    layout.classList.toggle("has-detail", !!id);
     body.querySelectorAll(".q-item.active").forEach(el => el.classList.remove("active"));
     if (id) body.querySelector(`[data-qid="${CSS.escape(id)}"]`)?.classList.add("active");
     const detail = body.querySelector<HTMLElement>("#qDetail");
     if (detail) {
-      detail.innerHTML = detailHTML(id ? lib().byId.get(id) : undefined);
+      detail.innerHTML = detailHTML(id ? browse().byId.get(id) : undefined);
       detail.scrollTop = 0;
     }
   }
@@ -272,7 +411,7 @@ export function mountQuestions(root: HTMLElement, ctx: AppContext, route: Route)
           ${g.items.length ? `<button class="btn primary sm" data-queue-start="${g.key}">开始复习</button>` : ""}</header>
         ${g.items.length ? `<ul class="q-items compact">${g.items.slice(0, 60).map(q => `<li><button class="q-item" data-open-q="${esc(q.id)}">
           <span class="qi-status">${statusBadge(q.status)}</span><span class="qi-main"><span class="qi-title">${esc(q.title)}</span>
-          <span class="qi-sub"><code>${esc(q.id)}</code></span></span><span class="qi-side">${dueLabel(q)}</span></button></li>`).join("")}</ul>
+          <span class="qi-sub"><code>${esc(q.sourceId ?? q.id)}</code></span></span><span class="qi-side">${dueLabel(q)}</span></button></li>`).join("")}</ul>
           ${g.items.length > 60 ? `<p class="muted small">… 还有 ${g.items.length - 60} 道</p>` : ""}` : `<p class="empty-line muted">暂无</p>`}
       </section>`).join("")}</div>`;
     body.querySelectorAll<HTMLElement>("[data-queue-start]").forEach(btn => btn.addEventListener("click", () => {
@@ -287,7 +426,7 @@ export function mountQuestions(root: HTMLElement, ctx: AppContext, route: Route)
 
   function renderPosts() {
     const term = ui.postSearch.trim().toLowerCase();
-    const posts = [...lib().posts].reverse().filter(p => !term || JSON.stringify(p).toLowerCase().includes(term));
+    const posts = [...browse().posts].reverse().filter(p => !term || JSON.stringify(p).toLowerCase().includes(term));
     body.innerHTML = `<div class="posts-wrap">
       <div class="search-box">${ICONS.search}<input id="postSearch" type="search" placeholder="搜索面经标题或问法…" value="${esc(ui.postSearch)}"></div>
       ${posts.length ? posts.map(p => `<article class="card post-card">
@@ -296,8 +435,8 @@ export function mountQuestions(root: HTMLElement, ctx: AppContext, route: Route)
         ${p.sections.map(sec => `<div class="post-sec">${sec.name ? `<h4>${esc(sec.name)}</h4>` : ""}
           <ol class="post-items">${sec.items.map(it => `<li value="${it.no}"><span>${esc(it.ask)}</span>
             ${it.ids.map(id => {
-              const q = lib().byId.get(id);
-              return `<button class="qref-chip" data-open-q="${esc(id)}" ${q ? "" : "disabled"}>${q ? statusBadge(q.status) : "❓"}<code>${esc(id)}</code></button>`;
+              const q = browse().byId.get(id);
+              return `<button class="qref-chip" data-open-q="${esc(id)}" ${q ? "" : "disabled"}>${q ? statusBadge(q.status) : "❓"}<code>${esc(q?.sourceId ?? id)}</code></button>`;
             }).join("")}</li>`).join("")}</ol></div>`).join("")}
         ${p.summary ? `<p class="post-summary"><b>小结：</b>${esc(p.summary)}</p>` : ""}
       </article>`).join("") : `<div class="empty-state"><p>${term ? "没有匹配的面经" : "还没有面经帖子"}</p></div>`}
@@ -402,14 +541,124 @@ export function mountQuestions(root: HTMLElement, ctx: AppContext, route: Route)
 
   /* ───── 事件 ───── */
 
+  function refreshLibraryView() {
+    if (ui.tab !== "browse") return renderAll();
+    const prev = body.querySelector<HTMLElement>("#qDetail")?.scrollTop;
+    const list = body.querySelector<HTMLElement>("#qList")?.scrollTop;
+    const searchFocused = document.activeElement?.id === "qSearch";
+    renderAll();
+    const detail = body.querySelector<HTMLElement>("#qDetail");
+    if (detail && prev !== undefined) detail.scrollTop = prev;
+    const qList = body.querySelector<HTMLElement>("#qList");
+    if (qList && list !== undefined) qList.scrollTop = list;
+    if (searchFocused) body.querySelector<HTMLInputElement>("#qSearch")?.focus();
+  }
+
+  function followAnchor() {
+    if (!anchor || ui.tab !== "browse") return;
+    if (useReader()) {
+      const section = body.querySelector(`#qDetail #${CSS.escape(anchor)}`);
+      if (section) { anchor = ""; section.scrollIntoView({ block: "start" }); }
+    } else {
+      const q = browse().questions.find(q => q.sourcePath === ui.libraryPath && (q.sourceId ?? q.id) === anchor);
+      if (q) { anchor = ""; selectQuestion(q.id); }
+    }
+  }
+
+  function loadFile(node: LibraryNode) {
+    const path = node.repoPath;
+    if (errors.has(path) || loadingFiles.has(path)) return;
+    const doc = ctx.state.docCache.get(path);
+    if (doc && (doc.kind === "card-bank" || doc.parsedDoc)) return;
+    const originalAdapter = ctx.state.adapter;
+    const pending = ctx.openLibraryFile(path).catch(error => {
+      if (originalAdapter === ctx.state.adapter) errors.set(path, errText(error));
+    }).finally(() => {
+      if (loadingFiles.get(path) !== pending) return;
+      loadingFiles.delete(path);
+      if (active && originalAdapter === ctx.state.adapter) { refreshLibraryView(); followAnchor(); }
+    });
+    loadingFiles.set(path, pending);
+  }
+
+  function loadSelection() {
+    const node = selection();
+    if (!node || ui.tab !== "browse") return;
+    if (node.type === "dir") {
+      libraryFiles(node.children ?? []).filter(file => file.kind === "card-bank").forEach(loadFile);
+    } else loadFile(node);
+  }
+
+  function toggleFolder(path: string) {
+    if (ui.openFolders.has(path)) ui.openFolders.delete(path);
+    else ui.openFolders.add(path);
+    const sidebar = body.querySelector(".q-tree");
+    if (sidebar) sidebar.innerHTML = treeHTML();
+  }
+
+  async function updateScope(path: string, reset: boolean) {
+    const node = nodes.get(path);
+    const { workspace } = ctx.state;
+    if (scopeBusy || !workspace.library || !node || node.kind === "posts-index") return;
+    scopeBusy = true;
+    refreshLibraryView();
+    try {
+      await ctx.saveWorkspace({ ...workspace, library: setReviewRule(workspace.library, node.relPath, reset ? null : !node.reviewable) });
+    } catch (error) { ctx.toast(`更新复习范围时出错：${errText(error)}`, "error"); }
+    finally { scopeBusy = false; if (active) refreshLibraryView(); }
+  }
+
+  async function cacheOffline(path: string) {
+    if (offlineProgress) return;
+    const folder = nodes.get(path);
+    const files = folder?.children ?? tree();
+    const count = libraryFiles(files).length;
+    offlineProgress = `0 / ${count}`;
+    refreshLibraryView();
+    try {
+      await ctx.cacheLibraryFolder(files, (done, total) => {
+        offlineProgress = `${done} / ${total}`;
+        body.querySelectorAll<HTMLElement>(".note-actions [role=status], .library-folder-bar [role=status]")
+          .forEach(el => { el.textContent = offlineProgress ?? ""; });
+      });
+      ctx.toast(`已离线缓存 ${count} 份文档`, "ok");
+    } catch (error) { ctx.toast(`缓存失败：${errText(error)}`, "error"); }
+    finally { offlineProgress = undefined; if (active) refreshLibraryView(); }
+  }
+
   const onClick = async (e: MouseEvent) => {
     const t = e.target as HTMLElement;
     const el = <T extends HTMLElement = HTMLElement>(sel: string) => t.closest<T>(sel);
     let x: HTMLElement | null;
-    if ((x = el("[data-qtab]"))) { ui.tab = x.dataset.qtab as Tab; renderAll(); return; }
+    if ((x = el("[data-qtab]"))) { ui.tab = x.dataset.qtab as Tab; loadSelection(); renderAll(); return; }
     if ((x = el("[data-qid]"))) { selectQuestion(x.dataset.qid!); return; }
-    if ((x = el("[data-open-q]"))) { ui.tab = "browse"; ui.selectedId = x.dataset.openQ!; renderAll(); return; }
+    if ((x = el("[data-open-q]"))) { ctx.navigate("questions", "", { id: x.dataset.openQ! }); return; }
     if (el("[data-close-detail]")) { selectQuestion(""); return; }
+    if (el("[data-close-reader]")) {
+      const parent = libraryParent(ui.libraryPath);
+      ctx.navigate("questions", "", nodes.has(parent) ? { file: parent } : undefined);
+      return;
+    }
+    if ((x = el("[data-library-open]"))) {
+      const path = x.dataset.libraryOpen!;
+      ui.treeDrawer = false;
+      if (path) { ui.openFolders.add(path); ctx.navigate("questions", "", { file: path }); }
+      else { ui.libraryExpanded = true; ui.libraryPath = ""; ui.path = []; ui.selectedId = ""; ctx.navigate("questions"); }
+      return;
+    }
+    if ((x = el("[data-library-expand]"))) { toggleFolder(x.dataset.libraryExpand!); return; }
+    if (el("[data-library-expand-root]")) { ui.libraryExpanded = !ui.libraryExpanded; refreshLibraryView(); return; }
+    if ((x = el("[data-library-rule]"))) { await updateScope(x.dataset.libraryRule!, false); return; }
+    if ((x = el("[data-library-reset]"))) { await updateScope(x.dataset.libraryReset!, true); return; }
+    if ((x = el("[data-library-offline]"))) { await cacheOffline(x.dataset.libraryOffline!); return; }
+    if (el("[data-library-retry]")) { errors.delete(ui.libraryPath); loadSelection(); renderBrowse(); return; }
+    if (el("[data-note-recite]")) { ui.noteRecite = !ui.noteRecite; refreshLibraryView(); return; }
+    if ((x = el("[data-note-jump]"))) {
+      if (window.innerWidth < 960) x.closest("details")?.removeAttribute("open");
+      body.querySelector(`[data-note-section="${CSS.escape(x.dataset.noteJump!)}"]`)?.scrollIntoView({ block: "start" });
+      return;
+    }
+    if ((x = el("[data-search-scope]"))) { ui.searchScope = x.dataset.searchScope as typeof ui.searchScope; ui.limit = 200; renderBrowse(); return; }
     if ((x = el("[data-tree-toggle]"))) {
       const k = x.dataset.treeToggle!;
       if (ui.openNodes.has(k)) ui.openNodes.delete(k); else ui.openNodes.add(k);
@@ -437,12 +686,12 @@ export function mountQuestions(root: HTMLElement, ctx: AppContext, route: Route)
     }
     if ((x = el("[data-highfreq]"))) { ui.highFreq = !ui.highFreq; x.classList.toggle("on", ui.highFreq); refreshBrowseList(); return; }
     if (el("[data-toggle-recite]")) { ui.recite = !ui.recite; renderBrowse(); return; }
-    if (el("[data-clear-filters]")) { ui.search = ""; ui.statuses.clear(); ui.highFreq = false; ui.path = []; renderBrowse(); return; }
+    if (el("[data-clear-filters]")) { ui.search = ""; ui.searchScope = "all"; ui.statuses.clear(); ui.highFreq = false; ui.path = []; renderBrowse(); return; }
     if (el("[data-more]")) { ui.limit += 200; refreshBrowseList(); return; }
     if ((x = el(".recite-blur"))) { x.classList.toggle("revealed"); return; }
     if ((x = el("[data-drill]"))) { ctx.navigate("cards", "", { ids: x.dataset.drill!, label: "单题练习", autostart: "1" }); return; }
     if (el("[data-drill-list]")) {
-      const ids = filtered().filter(q => q.points.length).map(q => q.id);
+      const ids = filtered().filter(drillable).map(q => q.id);
       ctx.navigate("cards", "", { ids: ids.join(","), label: ui.path.length ? ui.path[ui.path.length - 1] : "当前列表", autostart: "1" });
       return;
     }
@@ -487,28 +736,53 @@ export function mountQuestions(root: HTMLElement, ctx: AppContext, route: Route)
   root.addEventListener("keydown", onKey);
 
   const unsubscribe = ctx.subscribe(reason => {
-    if (reason === "library" || reason === "all" || reason === "activity") {
-      if (ui.tab === "browse" && body.querySelector(".q-browse")) {
-        const tree = body.querySelector(".q-tree");
-        if (tree) tree.innerHTML = treeHTML();
-        refreshBrowseList();
-        const detail = body.querySelector<HTMLElement>("#qDetail");
-        if (detail) {
-          const scroll = detail.scrollTop;
-          detail.innerHTML = detailHTML(ui.selectedId ? lib().byId.get(ui.selectedId) : undefined);
-          detail.scrollTop = scroll;
-        }
-        renderHeader();
-      } else renderAll();
+    if (reason === "library" || reason === "all" || reason === "workspace" || reason === "settings") {
+      if (adapter !== ctx.state.adapter) {
+        adapter = ctx.state.adapter;
+        errors.clear();
+        loadingFiles.clear();
+        ui.openFolders.clear();
+        ui.selectedId = "";
+      }
+      if (reason === "all") errors.clear();
+      nodes.clear();
+      indexTree(tree());
+      if (ui.path.length && !browse().questions.some(q => pathStartsWith(q, ui.path))) ui.path = [];
+      loadSelection();
+      refreshLibraryView();
+      followAnchor();
     }
+    if (reason === "activity" && ui.tab === "stats") renderStats();
   });
 
   function applyRoute(r: Route) {
     const id = r.params.get("id");
+    const file = r.params.get("file") ?? "";
+    if (file !== ui.libraryPath || id) {
+      ui.path = [];
+      ui.selectedId = "";
+      ui.limit = 200;
+      const node = nodes.get(file);
+      if (node?.kind === "card-bank") {
+        ui.search = "";
+        ui.statuses.clear();
+        ui.highFreq = false;
+        ui.searchScope = "all";
+      }
+    }
+    ui.libraryPath = file;
+    anchor = r.params.get("anchor") ?? "";
+    if (file) {
+      ui.libraryExpanded = true;
+      for (let parent = libraryParent(file); parent; parent = libraryParent(parent)) ui.openFolders.add(parent);
+    }
     const tab = r.sub as Tab;
     if (TABS.some(([t]) => t === tab)) ui.tab = tab;
+    else if (file || id || r.params.has("focus") || !r.sub) ui.tab = "browse";
     if (id) { ui.tab = "browse"; ui.selectedId = id; }
+    loadSelection();
     renderAll();
+    followAnchor();
     if (r.params.get("focus") === "search") {
       ui.tab = "browse";
       if (!body.querySelector("#qSearch")) renderAll();
@@ -522,6 +796,7 @@ export function mountQuestions(root: HTMLElement, ctx: AppContext, route: Route)
   return {
     update: applyRoute,
     destroy() {
+      active = false;
       root.removeEventListener("click", onClick);
       root.removeEventListener("input", onInput);
       root.removeEventListener("keydown", onKey);

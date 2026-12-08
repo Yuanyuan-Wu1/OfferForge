@@ -1,6 +1,6 @@
 import {
-  applyImportToMarkdown, buildTrackAPrompt, idbGet, idbSet, runTrackBStage1, runTrackBStage2, todayStr,
-  type ActivityEvent, type ImportBatchRecord, type ImportStage1Result, type ProjectProfile,
+  applyImportToMarkdown, buildTrackAPrompt, idbGet, idbSet, normalizeLibraryPath, runTrackBStage1, runTrackBStage2, todayStr,
+  type ActivityEvent, type ImportBatchRecord, type ImportStage1Result, type ProjectProfile, type RemoteFile,
 } from "../../core";
 import {
   confirmDialog, copyText, errText, esc, ICONS, llmOrToast, statusBadge,
@@ -51,7 +51,7 @@ export function mountImporter(root: HTMLElement, ctx: AppContext, _route: Route)
     const set = checkedSet();
     return st.profiles.profiles.map(p => ({ ...p, enabled: p.enabled && set.has(p.id) }));
   };
-  const sectionNames = () => [...new Set(st.lib.tree.flatMap(r => [r.name, ...r.children.map(c => c.name)]))];
+  const sectionNames = () => [...new Set(st.reviewLib.questions.flatMap(q => [q.h2, q.h3]).filter(Boolean))];
 
   function profilePills(list: ProjectProfile[]): string {
     if (!list.length) return `<p class="muted small">还没有启用的项目画像。<button class="link-btn" data-go-profiles>去「设置 → 项目画像中心」添加 →</button></p>`;
@@ -119,7 +119,7 @@ export function mountImporter(root: HTMLElement, ctx: AppContext, _route: Route)
   function drawerHTML(): string {
     const s1 = imp.stage1;
     if (!s1) return "";
-    const lib = st.lib;
+    const lib = st.reviewLib;
     const selected = s1.newQuestions.filter(q => q.selected !== false).length;
     const busy = imp.busy;
     const [done, total] = imp.progress;
@@ -214,7 +214,7 @@ export function mountImporter(root: HTMLElement, ctx: AppContext, _route: Route)
     try {
       imp.stage1 = await runTrackBStage1(llm, {
         rawText: imp.raw, postTitle: imp.title.trim() || undefined, postDate: imp.date || undefined,
-        lib: st.lib, profiles: selectedProfiles(),
+        lib: st.reviewLib, profiles: selectedProfiles(),
       });
       imp.drawer = true;
       if (!imp.stage1.matched.length && !imp.stage1.newQuestions.length) ctx.toast("没有识别到技术问题", "warn");
@@ -242,31 +242,56 @@ export function mountImporter(root: HTMLElement, ctx: AppContext, _route: Route)
       }) : [];
       imp.busy = "write";
       renderDrawer();
-      const paths = st.workspace.paths;
+      const knowledge = normalizeLibraryPath(st.workspace.paths.knowledge), posts = normalizeLibraryPath(st.workspace.paths.posts);
       const adapter = st.adapter;
-      const [k, p] = await Promise.all([adapter.readText(paths.knowledge), adapter.readText(paths.posts)]);
+      const matches = new Map<string, Array<{ id: string; anchor: string }>>();
+      for (const item of s1.matched) {
+        const q = st.reviewLib.byId.get(item.existingId);
+        if (q?.sourcePath && q.sourcePath !== knowledge) {
+          const list = matches.get(q.sourcePath) ?? [];
+          list.push({ id: q.id, anchor: q.sourceId ?? q.id });
+          matches.set(q.sourcePath, list);
+        }
+      }
+      const originals = new Map(await Promise.all([knowledge, posts, ...matches.keys()].map(async path =>
+        [path, await adapter.readText(path)] as const)));
+      const k = originals.get(knowledge), p = originals.get(posts);
       const kText = k?.text ?? "", pText = p?.text ?? "";
-      const result = applyImportToMarkdown(kText, pText, s1, generated, relPath(paths.posts, paths.knowledge));
+      const otherBanks = new Map([...matches].map(([path, selected]) => {
+        const file = originals.get(path);
+        if (!file) throw new Error(`找不到题库文件：${path}`);
+        return [path, { text: file.text, file: relPath(posts, path), matches: selected }] as const;
+      }));
+      const result = applyImportToMarkdown(kText, pText, s1, generated, relPath(posts, knowledge), otherBanks);
       const batch: ImportBatchRecord = {
         batchId: `imp-${Date.now().toString(36)}`, createdAt: new Date().toISOString(), postTitle: `${s1.postDate} ${s1.postTitle}`,
-        addedIds: result.addedIds, matchedIds: result.matchedIds, prevKnowledgeText: kText, prevPostsText: pText,
+        addedIds: result.addedIds, matchedIds: result.matchedIds, prevKnowledgeText: kText, prevPostsText: pText, files: [],
       };
       const message = `OfferForge import: ${s1.postDate} ${s1.postTitle}`.slice(0, 120);
-      const kw = await adapter.writeText(paths.knowledge, result.knowledgeText, message, k?.sha);
-      batches.unshift(batch);
-      await saveBatches();
-      let postsSha = p?.sha ?? "";
+      const written: RemoteFile[] = [];
+      const fileText = new Map([[knowledge, result.knowledgeText], ...(result.bankTexts ?? []), [posts, result.postsText]]);
       try {
-        postsSha = (await adapter.writeText(paths.posts, result.postsText, message, p?.sha)).sha;
-      } catch (error) {
-        ctx.toast(`题库已写入，但帖子文档写入失败：${errText(error)}`, "error");
+        for (const [path, text] of fileText) {
+          const before = originals.get(path);
+          if (text === (before?.text ?? "")) continue;
+          if (adapter !== st.adapter) throw new Error("工作区已切换");
+          const { sha } = await adapter.writeText(path, text, message, before?.sha ?? "");
+          written.push({ path, text, sha, size: new TextEncoder().encode(text).length });
+          batch.files!.push({ path, text: before?.text ?? "" });
+        }
+      } finally {
+        if (written.length && adapter === st.adapter) {
+          batches.unshift(batch);
+          await saveBatches();
+          ctx.updateLibraryFiles(written);
+        }
       }
-      ctx.setLibrary({ knowledgeText: result.knowledgeText, knowledgeSha: kw.sha, postsText: result.postsText, postsSha });
+      if (adapter !== st.adapter) return;
       const now = new Date().toISOString();
       const today = todayStr();
       const events: ActivityEvent[] = [
         { date: today, at: now, type: "post", title: `${s1.postDate} ${s1.postTitle}`, ids: [...result.addedIds, ...result.matchedIds] },
-        ...result.addedIds.map(id => ({ date: today, at: now, type: "question" as const, id, title: st.lib.byId.get(id)?.title ?? id, status: "⏳" })),
+        ...result.addedIds.map(id => ({ date: today, at: now, type: "question" as const, id, title: st.reviewLib.byId.get(id)?.title ?? id, status: "⏳" })),
       ];
       void ctx.recordActivity(events);
       if (result.warnings.length) ctx.toast(result.warnings.slice(0, 2).join("；"), "warn");
@@ -294,11 +319,19 @@ export function mountImporter(root: HTMLElement, ctx: AppContext, _route: Route)
     try {
       const paths = st.workspace.paths;
       const adapter = st.adapter;
-      const [k, p] = await Promise.all([adapter.readText(paths.knowledge), adapter.readText(paths.posts)]);
       const message = `OfferForge: undo import ${b.postTitle}`.slice(0, 120);
-      const kw = await adapter.writeText(paths.knowledge, b.prevKnowledgeText, message, k?.sha);
-      const pw = await adapter.writeText(paths.posts, b.prevPostsText, message, p?.sha);
-      ctx.setLibrary({ knowledgeText: b.prevKnowledgeText, knowledgeSha: kw.sha, postsText: b.prevPostsText, postsSha: pw.sha });
+      b.files ??= [{ path: normalizeLibraryPath(paths.knowledge), text: b.prevKnowledgeText },
+        { path: normalizeLibraryPath(paths.posts), text: b.prevPostsText }];
+      while (b.files.length && adapter === st.adapter) {
+        const { path, text } = b.files[0];
+        const current = await adapter.readText(path);
+        const { sha } = await adapter.writeText(path, text, message, current?.sha ?? "");
+        if (adapter !== st.adapter) return;
+        ctx.updateLibraryFiles([{ path, text, sha, size: new TextEncoder().encode(text).length }]);
+        b.files.shift();
+        await saveBatches();
+      }
+      if (adapter !== st.adapter) return;
       batches.shift();
       await saveBatches();
       ctx.toast("已撤销本次导入", "ok");

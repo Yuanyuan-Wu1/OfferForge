@@ -1,12 +1,13 @@
-import { DEMO_ACTIVITY, DEMO_DIARY_PROJECT, DEMO_KNOWLEDGE_MD, DEMO_POSTS_MD, DEMO_PROFILES, DEMO_PROJECT_DOCS, DEMO_WORKSPACE } from "./demo-data";
+import { DEMO_ACTIVITY, DEMO_DIARY_PROJECT, DEMO_KNOWLEDGE_MD, DEMO_POSTS_MD, DEMO_LIBRARY_NOTES, DEMO_PROFILES, DEMO_PROJECT_DOCS, DEMO_WORKSPACE } from "./demo-data";
 import { emptyDiaryProject } from "./diary-merge";
 import { idbGet, idbUpdate } from "./idb";
 import type { FetchImpl } from "./llm";
+import { libraryFile, normalizeLibraryConfig } from "./library-tree";
 import { buildLibrary } from "./parser";
 import { DEFAULT_PROFILES_DATA } from "./profile";
 import { applyReviewOpsToMarkdown } from "./review-merge";
-import { detectLegacyWorkspace, normalizeWorkspaceConfig } from "./workspace";
-import type { DeviceSettings, GitHubConfig, LoadedProjectDoc, ProjectSourceConfig, RemoteFile, ReviewOp, StorageAdapter, SyncStatusInfo, WorkspaceConfig } from "./types";
+import { DEFAULT_WORKSPACE_CONFIG, detectLegacyWorkspace, normalizeWorkspaceConfig } from "./workspace";
+import type { DeviceSettings, GitHubConfig, LibraryTreeFile, LoadedProjectDoc, ProjectSourceConfig, RemoteFile, ReviewOp, StorageAdapter, SyncStatusInfo, WorkspaceConfig } from "./types";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
@@ -84,6 +85,7 @@ abstract class BaseAdapter implements StorageAdapter {
   abstract readText(path: string): Promise<RemoteFile | null>;
   abstract writeText(path: string, text: string, message: string, expectedSha?: string): Promise<WriteResult>;
   abstract listDir(path: string): Promise<Directory>;
+  abstract listTree(rootDir: string): Promise<LibraryTreeFile[]>;
   abstract loadProjectDoc(proj: ProjectSourceConfig): Promise<LoadedProjectDoc>;
   abstract getStatus(): SyncStatusInfo;
 
@@ -129,7 +131,7 @@ abstract class BaseAdapter implements StorageAdapter {
   }
 }
 
-type GitFile = { type?: string; path?: string; name?: string; size?: number; sha: string; content?: string; encoding?: string };
+type GitFile = { type?: string; mode?: string; path?: string; name?: string; size?: number; sha: string; content?: string; encoding?: string };
 type GitWrite = { content?: { sha: string }; commit?: { sha: string } };
 type GitRepo = { default_branch: string; private?: boolean; name?: string };
 
@@ -138,6 +140,7 @@ export class GitHubStorageAdapter extends BaseAdapter {
   private readonly config: GitHubConfig;
   private readonly doFetch: FetchImpl;
   private repository?: Promise<GitRepo>;
+  private tree?: Promise<GitFile[]>;
   private state: SyncStatusInfo;
 
   constructor(config: GitHubConfig, options: { fetchImpl?: FetchImpl } | FetchImpl = {}) {
@@ -243,6 +246,7 @@ export class GitHubStorageAdapter extends BaseAdapter {
   }
 
   async loadWorkspace(): Promise<WorkspaceConfig> {
+    this.tree = undefined;
     const manifest = await this.readText("workspace.json");
     if (manifest) return normalizeWorkspaceConfig(parseJSON(manifest.text));
     const config = await detectLegacyWorkspace(async path => !!await this.getFile(path, await this.branch()), this.config.ownerRepo.split("/")[1]);
@@ -253,7 +257,28 @@ export class GitHubStorageAdapter extends BaseAdapter {
       }
     }
     if (this.config.postsPath) config.paths.posts = repoPath(this.config.postsPath);
+    config.library = normalizeLibraryConfig(undefined, config.paths);
     return config;
+  }
+
+  async listTree(input: string): Promise<LibraryTreeFile[]> {
+    const root = repoPath(input);
+    const files = await (this.tree ??= (async () => {
+      try {
+        const result = await this.request<{ tree: GitFile[]; truncated?: boolean }>(
+          `/git/trees/${encodeURIComponent(await this.branch())}?recursive=1`);
+        if (result.truncated) throw new GitHubSyncError("GitHub 返回的仓库目录不完整");
+        return result.tree;
+      } catch (error) {
+        if (error instanceof GitHubSyncError && (error.code === "empty" || error.status === 404)) return [];
+        this.tree = undefined;
+        throw error;
+      }
+    })());
+    return files.flatMap(entry => {
+      const file = entry.type === "blob" && entry.mode !== "120000" && entry.path && libraryFile(root, entry.path, entry.sha, entry.size ?? 0);
+      return file ? [file] : [];
+    });
   }
 
   async saveWorkspace(cfg: WorkspaceConfig): Promise<void> {
@@ -326,6 +351,7 @@ export class GitHubStorageAdapter extends BaseAdapter {
         }, path);
         result = { sha: response.content?.sha ?? "", commitSha: response.commit?.sha };
       }
+      if (/\.md$/i.test(path)) this.tree = undefined;
       this.state = { ...this.state, state: "idle", lastCommit: result.commitSha, lastPushAt: new Date().toISOString(), lastError: undefined };
       return result;
     } catch (error) {
@@ -492,6 +518,10 @@ export class LocalCompanionAdapter extends BaseAdapter {
     return this.request(this.url("/api/data"));
   }
 
+  async listTree(path: string): Promise<LibraryTreeFile[]> {
+    return (await this.request<{ files: LibraryTreeFile[] }>(this.url("/api/tree", { path }))).files;
+  }
+
   async listProjects(): Promise<Array<{ id: string; name: string; subtitle?: string; exists: boolean }>> {
     return (await this.request<{ projects: Awaited<ReturnType<LocalCompanionAdapter["listProjects"]>> }>(this.url("/api/projects"))).projects;
   }
@@ -527,8 +557,21 @@ const demoPaths = DEMO_WORKSPACE.paths;
 const initialDemoFiles = new Map<string, string>([
   ["workspace.json", jsonText(DEMO_WORKSPACE)], [demoPaths.knowledge, DEMO_KNOWLEDGE_MD], [demoPaths.posts, DEMO_POSTS_MD],
   [demoPaths.profiles, jsonText(DEMO_PROFILES)], [demoPaths.diaryState, jsonText(DEMO_DIARY_PROJECT)], [demoPaths.activity, jsonText(DEMO_ACTIVITY)],
+  ...DEMO_LIBRARY_NOTES,
   ...DEMO_PROJECT_DOCS.flatMap(doc => Object.entries(doc.files).map(([file, text]): [string, string] => [pathOf(doc.config.root, file), text])),
 ]);
+
+function demoChanges(stored?: Array<[string, string]>): Map<string, string> {
+  const changes = new Map(stored);
+  const old = DEFAULT_WORKSPACE_CONFIG.paths;
+  for (const kind of ["knowledge", "posts"] as const) {
+    const text = changes.get(old[kind]);
+    if (text !== undefined && !changes.has(demoPaths[kind])) changes.set(demoPaths[kind],
+      kind === "posts" ? text.replace(/\]\(knowledge\.md#/g, "](真题-按知识点.md#") : text);
+    changes.delete(old[kind]);
+  }
+  return changes;
+}
 
 function demoFile(path: string, text: string): RemoteFile {
   const bytes = encoder.encode(text);
@@ -548,7 +591,12 @@ export class DemoStorageAdapter extends BaseAdapter {
   }
 
   async loadWorkspace(): Promise<WorkspaceConfig> {
-    return normalizeWorkspaceConfig(parseJSON((await this.readText("workspace.json"))?.text ?? jsonText(DEMO_WORKSPACE)));
+    const raw = parseJSON((await this.readText("workspace.json"))?.text ?? jsonText(DEMO_WORKSPACE)) as WorkspaceConfig;
+    if (!raw.library && raw.paths?.knowledge === DEFAULT_WORKSPACE_CONFIG.paths.knowledge) {
+      return normalizeWorkspaceConfig({ ...raw, library: DEMO_WORKSPACE.library,
+        paths: { ...raw.paths, knowledge: demoPaths.knowledge, posts: demoPaths.posts } });
+    }
+    return normalizeWorkspaceConfig(raw);
   }
 
   async saveWorkspace(cfg: WorkspaceConfig): Promise<void> {
@@ -557,7 +605,7 @@ export class DemoStorageAdapter extends BaseAdapter {
 
   private async files(): Promise<Map<string, string>> {
     const changes = await idbGet<Array<[string, string]>>(DEMO_KEY);
-    return new Map([...initialDemoFiles, ...(changes ?? [])]);
+    return new Map([...initialDemoFiles, ...demoChanges(changes)]);
   }
 
   async readText(input: string): Promise<RemoteFile | null> {
@@ -569,7 +617,7 @@ export class DemoStorageAdapter extends BaseAdapter {
   async writeText(input: string, text: string, _message: string, expectedSha?: string): Promise<WriteResult> {
     const path = repoPath(input);
     await idbUpdate<Array<[string, string]>>(DEMO_KEY, stored => {
-      const changes = new Map(stored);
+      const changes = demoChanges(stored);
       const currentText = changes.get(path) ?? initialDemoFiles.get(path);
       const currentSha = currentText === undefined ? "" : demoFile(path, currentText).sha;
       if (expectedSha !== undefined && currentSha !== expectedSha) throw new CompanionError("演示文件已更新", 409);
@@ -591,6 +639,15 @@ export class DemoStorageAdapter extends BaseAdapter {
         : { name, type: "dir", path: prefix + name });
     }
     return [...entries.values()].sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  async listTree(input: string): Promise<LibraryTreeFile[]> {
+    const root = repoPath(input);
+    return [...await this.files()].flatMap(([path, text]) => {
+      const { sha, size } = demoFile(path, text);
+      const file = libraryFile(root, path, sha, size);
+      return file ? [file] : [];
+    });
   }
 
   async loadProjectDoc(proj: ProjectSourceConfig): Promise<LoadedProjectDoc> {

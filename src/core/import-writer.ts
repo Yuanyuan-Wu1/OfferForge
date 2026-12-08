@@ -292,25 +292,32 @@ function answerLines(answer: string): string[] {
 
 /** knowledgeFile is the path relative to the posts file when a workspace uses custom paths. */
 export function applyImportToMarkdown(knowledgeText: string, postsText: string, stage1: ImportStage1Result,
-  generatedDrafts: readonly ImportNewQuestionDraft[], knowledgeFile?: string): ImportApplyResult {
+  generatedDrafts: readonly ImportNewQuestionDraft[], knowledgeFile?: string,
+  otherBanks?: Map<string, { text: string; file: string; matches: Array<{ id: string; anchor: string }> }>): ImportApplyResult {
   const name = field(stage1.postTitle), date = field(stage1.postDate);
   if (!name || !validDate(date)) throw new Error("面经来源需要有效日期和名称");
   const knowledge = markdownDocument(knowledgeText), posts = markdownDocument(postsText);
   const entry = `${date} ${name}`;
   const addedIds: string[] = [], matched = new Set<string>(), warnings: string[] = [];
-  const items: { ask: string; id: string }[] = [];
+  const items: { ask: string; id: string; file?: string }[] = [];
+  const others = [...(otherBanks ?? [])];
+  const otherDocuments = new Map(others.map(([path, bank]) => [path, markdownDocument(bank.text)]));
+  const targets = new Map(others.flatMap(([path, bank]) => bank.matches.map(match =>
+    [match.id, { ...match, file: bank.file, doc: otherDocuments.get(path)! }] as const)));
   const itemKeys = new Set<string>();
-  const addItem = (ask: string, id: string) => {
+  const addItem = (ask: string, id: string, file?: string) => {
     const label = field(ask);
-    const key = JSON.stringify([label, id]);
+    const key = JSON.stringify([label, id, file]);
     if (itemKeys.has(key)) return;
     itemKeys.add(key);
-    items.push({ ask: label, id });
+    items.push({ ask: label, id, file });
   };
   for (const item of stage1.matched) {
-    if (mergeQuestion(knowledge, item.existingId, field(item.ask), entry, warnings)) {
+    const target = targets.get(item.existingId);
+    const anchor = target?.anchor ?? item.existingId;
+    if (mergeQuestion(target?.doc ?? knowledge, anchor, field(item.ask), entry, warnings)) {
       matched.add(item.existingId);
-      addItem(item.ask, item.existingId);
+      addItem(item.ask, anchor, target?.file);
     }
   }
 
@@ -370,14 +377,15 @@ export function applyImportToMarkdown(knowledgeText: string, postsText: string, 
     }
   }
   const previous = postsText.match(/\]\(([^\s()#]+\.md)#[^)]+\)/i)?.[1];
-  const file = (knowledgeFile || previous || (/真题-按知识点|^# .*按知识点/m.test(knowledgeText) && /真题-按帖子/.test(postsText)
-    ? "真题-按知识点.md" : "knowledge.md")).replace(/ /g, "%20").replace(/\)/g, "%29").replace(/\(/g, "%28");
+  const file = knowledgeFile || previous || (/真题-按知识点|^# .*按知识点/m.test(knowledgeText) && /真题-按帖子/.test(postsText)
+    ? "真题-按知识点.md" : "knowledge.md");
+  const encodeLinkPath = (path: string) => path.replace(/ /g, "%20").replace(/\)/g, "%29").replace(/\(/g, "%28");
   const summary = field(stage1.summary);
   const chapter = [
     `## ${entry}`, "",
     ...(link ? [`链接：${link}`, ""] : []),
     ...(stage1.skipped.length ? [`> 已略去：${stage1.skipped.map(item => `${field(item.ask)}（${field(item.reason)}）`).join("；")}`, ""] : []),
-    ...items.map((item, i) => `${i + 1}. ${item.ask} → [${item.id}](${file}#${item.id})`),
+    ...items.map((item, i) => `${i + 1}. ${item.ask} → [${item.id}](${encodeLinkPath(item.file ?? file)}#${item.id})`),
     ...(summary ? ["", `**小结**：${summary}`] : []),
   ];
   while (chapter.at(-1) === "") chapter.pop();
@@ -386,7 +394,8 @@ export function applyImportToMarkdown(knowledgeText: string, postsText: string, 
     posts.insert(end, [...(end ? (posts.lines[end - 1].trim() === "---" ? [""] : ["", "---", ""]) : []), ...chapter]);
     if (!end && posts.lines.at(-1) === "") posts.remove(posts.lines.length - 1);
   }
-  return { knowledgeText: knowledge.text(), postsText: posts.text(), addedIds, matchedIds: [...matched], warnings };
+  return { knowledgeText: knowledge.text(), postsText: posts.text(), addedIds, matchedIds: [...matched], warnings,
+    ...(otherBanks ? { bankTexts: new Map([...otherDocuments].map(([path, doc]) => [path, doc.text()])) } : {}) };
 }
 
 export function buildTrackAPrompt(profiles: Profiles, workspaceConfig: WorkspaceConfig): string {

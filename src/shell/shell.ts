@@ -1,6 +1,6 @@
 import type {
-  ActivityData, ActivityEvent, DeviceSettings, DiaryProject, LibraryData, LLMSettings, ProfilesStoreData,
-  ReviewOp, StorageAdapter, SyncStatusInfo, WorkspaceConfig,
+  ActivityData, ActivityEvent, DeviceSettings, DiaryProject, LibraryData, LibraryDocKind, LibraryNode, LLMSettings, ParsedDocNote, ProfilesStoreData,
+  RemoteFile, ReviewOp, StorageAdapter, SyncStatusInfo, WorkspaceConfig,
 } from "../core";
 
 /* ───────────── 共享类型 ───────────── */
@@ -15,18 +15,22 @@ export interface Route {
 
 export type DataReason = "all" | "library" | "profiles" | "diary" | "workspace" | "activity" | "settings" | "sync";
 
+export interface LibraryDocument {
+  sha: string;
+  text: string;
+  kind: LibraryDocKind;
+  questionCount?: number;
+  parsedDoc?: ParsedDocNote;
+}
+
 export interface AppState {
   settings: DeviceSettings;
   adapter: StorageAdapter;
   workspace: WorkspaceConfig;
-  /** 远端（或最近一次写入后）的题库原文 */
-  remoteKnowledgeText: string;
-  knowledgeSha: string;
-  /** 远端原文 + 本地待同步复习操作 */
-  knowledgeText: string;
-  postsText: string;
-  postsSha: string;
-  lib: LibraryData;
+  libraryTree: LibraryNode[];
+  docCache: Map<string, LibraryDocument>;
+  reviewLib: LibraryData;
+  browseLib: LibraryData;
   profiles: ProfilesStoreData;
   activity: ActivityData | null;
   diary: DiaryProject;
@@ -54,10 +58,14 @@ export interface AppContext {
   notify(reason: DataReason): void;
   toast(message: string, kind?: ToastKind): void;
   reload(silent?: boolean): Promise<void>;
+  storageScope(): string;
   syncNow(): Promise<void>;
   queueReviewOp(op: ReviewOp): Promise<void>;
   lockedOpIds(): Set<string>;
-  setLibrary(next: { knowledgeText: string; knowledgeSha: string; postsText: string; postsSha: string }): void;
+  openLibraryFile(repoPath: string): Promise<LibraryDocument | undefined>;
+  libraryLinkResolver(sourcePath: string): (href: string) => { href: string; internal: boolean };
+  cacheLibraryFolder(nodes: LibraryNode[], onProgress?: (done: number, total: number) => void): Promise<void>;
+  updateLibraryFiles(files: RemoteFile[]): void;
   saveProfiles(data: ProfilesStoreData): Promise<void>;
   saveWorkspace(cfg: WorkspaceConfig): Promise<void>;
   saveDiary(project: DiaryProject, opts?: { replace?: boolean }): Promise<void>;

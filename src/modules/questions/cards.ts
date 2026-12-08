@@ -23,20 +23,29 @@ interface Session {
 const SESSION_KEY = "offerforge.cardSession";
 const LIMIT_KEY = "offerforge.freshLimit";
 
-function loadSession(): Session | null {
+function loadSession(scope: string): Session | null {
   try {
-    const raw = JSON.parse(localStorage.getItem(SESSION_KEY) || "null") as Session | null;
+    const key = `${SESSION_KEY}.${scope}`;
+    const saved = localStorage.getItem(key);
+    const legacy = saved === null ? localStorage.getItem(SESSION_KEY) : null;
+    const raw = JSON.parse(saved ?? legacy ?? "null") as Session | null;
+    if (legacy && raw && Array.isArray(raw.ids)) {
+      localStorage.setItem(key, legacy);
+      localStorage.removeItem(SESSION_KEY);
+    }
     return raw && Array.isArray(raw.ids) ? raw : null;
   } catch { return null; }
 }
 function saveSession(s: Session | null) {
   try {
-    if (s) localStorage.setItem(SESSION_KEY, JSON.stringify(s));
-    else localStorage.removeItem(SESSION_KEY);
+    const key = `${SESSION_KEY}.${sessionScope}`;
+    if (s) localStorage.setItem(key, JSON.stringify(s));
+    else localStorage.removeItem(key);
   } catch { /* ignore */ }
 }
 
-let session: Session | null = loadSession();
+let sessionScope = "";
+let session: Session | null = null;
 const card = {
   phase: "front" as "front" | "back",
   answer: "",
@@ -188,11 +197,20 @@ let companionAsrReady: boolean | null = null;
 /* ───────────── 模块 ───────────── */
 
 export function mountCards(root: HTMLElement, ctx: AppContext, route: Route): ModuleInstance {
-  const lib = () => ctx.state.lib;
+  const lib = () => ctx.state.reviewLib;
   let recorder: Recorder | null = null;
   let recording = false;
   let pausedView = false;
   let customDeck: { ids: string[]; label: string } | null = null;
+
+  function selectWorkspaceSession() {
+    const scope = ctx.storageScope();
+    if (sessionScope === scope) return;
+    sessionScope = scope;
+    session = loadSession(scope);
+    resetCard();
+  }
+  selectWorkspaceSession();
 
   const current = (): Question | undefined => session && session.idx < session.ids.length ? lib().byId.get(session.ids[session.idx]) : undefined;
 
@@ -289,7 +307,7 @@ export function mountCards(root: HTMLElement, ctx: AppContext, route: Route): Mo
     const s = schedule(q.reviews);
     const voiceLabel = recording ? "停止录音" : "语音作答";
     return `<article class="flashcard front">
-      <div class="fc-meta">${statusBadge(q.status)}<code>${esc(q.id)}</code>
+      <div class="fc-meta">${statusBadge(q.status)}<code>${esc(q.sourceId ?? q.id)}</code>
         ${q.freq ? `<span class="badge ${q.freq >= 2 ? "hot" : ""}">×${q.freq}</span>` : ""}
         <span class="badge">${s.isNew ? "新题" : `档位 ${s.level}`}</span>
         ${q.project ? `<span class="badge">🧩 ${esc(q.project)}</span>` : ""}</div>
@@ -314,7 +332,7 @@ export function mountCards(root: HTMLElement, ctx: AppContext, route: Route): Mo
     const markBtn = (i: number, m: ReviewMark, label: string) =>
       `<button class="mark mark-${m} ${card.marks[i] === m ? "on" : ""}" data-mark="${i}:${m}" aria-pressed="${card.marks[i] === m}">${label}</button>`;
     return `<article class="flashcard back">
-      <div class="fc-meta">${statusBadge(q.status)}<code>${esc(q.id)}</code>${g ? `<span class="badge ai">AI · ${esc(g.model)}</span>` : ""}</div>
+      <div class="fc-meta">${statusBadge(q.status)}<code>${esc(q.sourceId ?? q.id)}</code>${g ? `<span class="badge ai">AI · ${esc(g.model)}</span>` : ""}</div>
       <h2 class="fc-title">${esc(q.title)}</h2>
       ${card.answer.trim() ? `<details class="my-answer"><summary>我的回答</summary><p>${esc(card.answer)}</p></details>` : ""}
       ${g?.summary ? `<div class="ai-summary">${ICONS.sparkle}<span>${esc(g.summary)}</span></div>` : ""}
@@ -328,7 +346,8 @@ export function mountCards(root: HTMLElement, ctx: AppContext, route: Route): Mo
           <div class="mr-btns">${markBtn(i, "hit", "✓ 答出")}${markBtn(i, "miss", "○ 漏")}${markBtn(i, "wrong", "✗ 错")}</div>
         </li>`;
       }).join("")}</ol>
-      <details class="full-answer" ${card.showAnswer ? "open" : ""}><summary>完整答案</summary><div class="md">${renderMd(q.answer || "（暂无答案）")}</div></details>
+      <details class="full-answer" ${card.showAnswer ? "open" : ""}><summary>完整答案</summary><div class="md">${renderMd(q.answer || "（暂无答案）",
+        ctx.libraryLinkResolver(q.sourcePath ?? ctx.state.workspace.paths.knowledge))}</div></details>
       <div class="fc-submit">
         <span class="score-preview">得分 <b>${hits}/${n}</b> → ${statusBadge(to)}</span>
         <div class="fc-actions">
@@ -355,6 +374,7 @@ export function mountCards(root: HTMLElement, ctx: AppContext, route: Route): Mo
   }
 
   function renderAll() {
+    selectWorkspaceSession();
     void stopRecording(true);
     if (session) dropMissing();
     const q = current();
@@ -427,7 +447,8 @@ export function mountCards(root: HTMLElement, ctx: AppContext, route: Route): Mo
     const to = nextStatus(q.status, score, n);
     const today = todayStr();
     const op: ReviewOp = {
-      opId: newOpId(), type: "append", qid: q.id, line: reviewLine(today, marks, q.points, q.status, to),
+      opId: newOpId(), type: "append", qid: q.sourceId ?? q.id, targetPath: q.sourcePath || ctx.state.workspace.paths.knowledge,
+      line: reviewLine(today, marks, q.points, q.status, to),
       status: to, prevStatus: q.status, pointsCount: n, createdAt: new Date().toISOString(),
     };
     const from = q.status;

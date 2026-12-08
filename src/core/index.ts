@@ -14,4 +14,6 @@ export * from "./diary-merge";
 export * from "./activity-merge";
 export * from "./demo-data";
 export * from "./workspace";
+export * from "./library-tree";
+export * from "./library-cache";
 export * from "./storage";

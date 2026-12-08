@@ -177,7 +177,7 @@ function parseReview(value: string): ReviewRecord {
   };
 }
 
-export function parsePosts(text: string) {
+export function parsePosts(text: string, resolveId: (id: string, href: string) => string = id => id) {
   const lines = text.replace(/^\ufeff/, "").replace(/\r/g, "").split("\n");
   const posts: Post[] = [];
   const warnings: string[] = [];
@@ -228,7 +228,10 @@ export function parsePosts(text: string) {
         section = { name: "", intro: [], items: [] };
         post.sections.push(section);
       }
-      const ids = [...m[2].matchAll(/\]\([^)]*#([^)\s]+)\)/g)].map((x) => decodeURIComponent(x[1]));
+      const ids = [...m[2].matchAll(/\]\(([^)]*#([^)\s]+))\)/g)].map((x) => {
+        try { return resolveId(decodeURIComponent(x[2]), x[1]); }
+        catch { return x[2]; }
+      });
       const ask = m[2].replace(/\s*→\s*\[.*$/, "").trim();
       if (!ids.length) warnings.push(`「${post.title}」第 ${m[1]} 题没有关联题号：${ask}`);
       section.items.push({ no: +m[1], ask, ids });
@@ -238,17 +241,22 @@ export function parsePosts(text: string) {
 }
 
 // 合并两份数据：计算出现次数、来源帖子、一致性检查
-export function buildLibrary(kText: string, pText: string): LibraryData {
+export function buildLibrary(kText: string, pText: string, linkPosts = true): LibraryData {
   const k = parseKnowledge(kText);
   const p = parsePosts(pText);
   const byId = new Map(k.questions.map((q) => [q.id, q]));
   const checks = [...k.warnings, ...p.warnings];
+  const lib = { questions: k.questions, byId, tree: k.tree, preamble: k.preamble, posts: p.posts, checks };
+  if (linkPosts) linkLibraryPosts(lib);
+  return lib;
+}
 
-  for (const q of k.questions) {
+export function linkLibraryPosts({ questions, byId, posts, checks }: LibraryData): void {
+  for (const q of questions) {
     q.posts = [];
     q.asks = [];
   }
-  for (const post of p.posts) {
+  for (const post of posts) {
     const idsInPost = new Set<string>();
     for (const sec of post.sections) {
       for (const item of sec.items) {
@@ -266,7 +274,7 @@ export function buildLibrary(kText: string, pText: string): LibraryData {
     for (const id of idsInPost) byId.get(id)?.posts.push(post.index);
   }
 
-  for (const q of k.questions) {
+  for (const q of questions) {
     q.freq = q.posts.length;
     if (q.freqWritten != null && q.freqWritten !== q.freq) {
       checks.push(`${q.id}：写的是「出现 ${q.freqWritten} 次」，按帖子统计是 ${q.freq} 次`);
@@ -275,12 +283,4 @@ export function buildLibrary(kText: string, pText: string): LibraryData {
     q.lastReview = q.reviews.length ? q.reviews[q.reviews.length - 1] : null;
   }
 
-  return {
-    questions: k.questions,
-    byId,
-    tree: k.tree,
-    preamble: k.preamble,
-    posts: p.posts,
-    checks,
-  };
 }

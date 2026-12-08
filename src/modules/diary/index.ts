@@ -75,7 +75,7 @@ export function mountDiary(root: HTMLElement, ctx: AppContext, route: Route): Mo
     const host = root.querySelector<HTMLElement>("#dlDigest");
     if (!host) return;
     if (!ctx.state.workspace.modules.questions) { host.innerHTML = ""; return; }
-    const d = buildDailyStudyDigest(ctx.state.lib, ctx.state.activity, todayStr());
+    const d = buildDailyStudyDigest(ctx.state.reviewLib, ctx.state.activity, todayStr());
     host.innerHTML = `<div class="digest-banner live">
       <span>📚 今日 OfferForge 学习摘要：复习 <b>${d.reviewedCount}</b> 题 · 全中 <b>${d.fullHitCount}</b> · 首刷 <b>${d.newlyGradedCount}</b>${d.importedPosts.length ? ` · 导入 ${esc(d.importedPosts.join("、"))}` : ""}</span>
       <button class="btn sm" data-dl-act="insert-digest">插入今日学习摘要</button>

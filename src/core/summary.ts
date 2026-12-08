@@ -68,15 +68,15 @@ export function collect(lib: LibraryData, activity: ActivityData | null | undefi
 
   const events = (activity?.events || []).filter((e) => inRange(e.date, r));
   const learnedById = new Map<string | undefined, ActivityEvent>();
-  for (const e of events) if (e.type === "graded") learnedById.set(e.id, e);
+  for (const e of events) if (e.type === "graded" && e.id && lib.byId.has(e.id)) learnedById.set(e.id, e);
   const learned = [...learnedById.values()].map((e) => ({ date: e.date, id: e.id, q: e.id ? lib.byId.get(e.id) : undefined, to: e.to }));
 
-  const newIds = new Set(events.filter((e) => e.type === "question").map((e) => e.id));
+  const newIds = new Set(events.filter((e) => e.type === "question" && e.id && lib.byId.has(e.id)).map((e) => e.id));
   const imports = events
     .filter((e) => e.type === "post")
     .map((e) => {
       const post = lib.posts.find((p) => p.title === e.title);
-      const ids = e.ids || [];
+      const ids = (e.ids || []).filter(id => lib.byId.has(id));
       const dist: Record<string, number> = {};
       for (const id of ids) {
         const s = lib.byId.get(id)?.status || "?";
@@ -126,7 +126,7 @@ export function dailyCounts(lib: LibraryData, activity: ActivityData | null | un
   for (const q of lib.questions) for (const r of q.reviews) if (r.date) at(r.date).review++;
   const seen = new Set();
   for (const e of activity?.events || [])
-    if (e.type === "graded" && !seen.has(e.date + e.id)) {
+    if (e.type === "graded" && e.id && lib.byId.has(e.id) && !seen.has(e.date + e.id)) {
       seen.add(e.date + e.id);
       at(e.date).learned++;
     }

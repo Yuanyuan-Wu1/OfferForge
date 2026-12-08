@@ -7,7 +7,7 @@ import { clone, todayStr } from "../util";
 
 function digestLine(env: DiaryEnv, date: string): { html: string; snippet: string; empty: boolean } {
   const st = env.ctx.state;
-  const d = buildDailyStudyDigest(st.lib, st.activity, date);
+  const d = buildDailyStudyDigest(st.reviewLib, st.activity, date);
   const label = date === todayStr() ? "今日" : date.slice(5);
   const empty = !d.reviewedCount && !d.newlyGradedCount && !d.importedPosts.length;
   return {

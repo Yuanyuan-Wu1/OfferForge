@@ -1,4 +1,5 @@
 import type { ProjectSourceConfig, WorkspaceConfig, WorkspacePaths } from "./types";
+import { normalizeLibraryConfig } from "./library-tree";
 
 export const DEFAULT_WORKSPACE_CONFIG: WorkspaceConfig = {
   schemaVersion: 1,
@@ -13,6 +14,7 @@ export const DEFAULT_WORKSPACE_CONFIG: WorkspaceConfig = {
     activity: "meta/activity.json",
   },
   projects: [],
+  library: { root: "questions", defaultReviewable: false, reviewRules: { "knowledge.md": true } },
 };
 
 const object = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value)
@@ -69,14 +71,14 @@ export function normalizeWorkspaceConfig(raw: unknown): WorkspaceConfig {
     if (typeof suppliedModules[key] === "boolean") modules[key] = suppliedModules[key];
   }
   return {
-    schemaVersion: 1, name: string(value.name) || defaults.name, paths, modules,
+    schemaVersion: 1, name: string(value.name) || defaults.name, paths, modules, library: normalizeLibraryConfig(value.library, paths),
     projects: list(value.projects).map(project).filter((item): item is ProjectSourceConfig => !!item),
   };
 }
 
 export async function detectLegacyWorkspace(exists: (path: string) => Promise<boolean>, name?: string): Promise<WorkspaceConfig> {
   const config = normalizeWorkspaceConfig({ name });
-  for (const prefix of ["真题/", ""]) {
+  for (const prefix of ["题库/面经/", "真题/", ""]) {
     const knowledge = prefix + "真题-按知识点.md";
     if (await exists(knowledge)) {
       config.paths.knowledge = knowledge;
@@ -84,5 +86,6 @@ export async function detectLegacyWorkspace(exists: (path: string) => Promise<bo
       break;
     }
   }
+  config.library = normalizeLibraryConfig(undefined, config.paths);
   return config;
 }

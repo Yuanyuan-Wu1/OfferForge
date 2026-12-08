@@ -12,7 +12,25 @@ const project: ProjectSourceConfig = {
     { label: "考核", file: "exams.md", kind: "exam" },
   ],
 };
-export const DEMO_WORKSPACE = normalizeWorkspaceConfig({ name: "OfferForge 演示工作区", projects: [project] });
+export const DEMO_WORKSPACE = normalizeWorkspaceConfig({ name: "OfferForge 演示工作区", projects: [project],
+  paths: { knowledge: "library/面经/真题-按知识点.md", posts: "library/面经/真题-按帖子.md" },
+  library: { root: "library", defaultReviewable: false, reviewRules: { 面经: true }, order: ["面经", "八股笔记", "wiki"] },
+});
+
+export const DEMO_LIBRARY_NOTES: Array<[string, string]> = [
+  ["library/八股笔记/Redis原理精讲.md", [
+    "# Redis 原理精讲", "从数据结构和持久化两方面准备口述。延伸阅读 [一致性速查](../wiki/分布式一致性速查.md)。",
+    "## 基础", "### Redis-基础-01", "为什么 Redis 的命令执行通常很快？", "#### 我的原话", "因为它用内存，而且只有一个线程。",
+    "#### 纠错要点", "单线程主要指命令执行。网络 I/O 和持久化任务可由其他线程或进程处理。",
+    "#### 口述版", "内存访问、简洁的数据结构和事件循环减少了等待和调度开销。",
+    "## 持久化", "对比 RDB 快照与 AOF 日志的恢复速度和数据丢失窗口。",
+  ].join("\n\n")],
+  ["library/八股笔记/AI/Agent架构笔记.md", [
+    "# Agent 架构笔记", "## 工具调用", "### AI-Agent-01", "如何让执行过程可以重试？", "#### 答案",
+    "为工具调用记录输入、结果和幂等键。重试前读取已有结果。", "回顾 [Redis 笔记](../Redis原理精讲.md)。",
+  ].join("\n\n")],
+  ["library/wiki/分布式一致性速查.md", "# 分布式一致性速查\n\n## 线性一致性\n\n每次操作可视为在调用与返回之间的某个时刻生效。\n\n## 最终一致性\n\n停止更新后，各副本最终收敛到同一个值。"],
+];
 const dates = ["2026-11-23", "2026-11-24", "2026-11-25", "2026-11-26", "2026-11-27"];
 const posts = ["后端实习一面", "订单平台二面"];
 const questions = [
@@ -67,7 +85,7 @@ export const DEMO_KNOWLEDGE_MD = [
 
 export const DEMO_POSTS_MD = "# 按帖子整理\n\n" + posts.map((_, index) => [
   `## ${postTitle(index)}`, "", "### 技术面",
-  ...questions.filter(q => q.post === index).map((q, i) => `${i + 1}. ${q.title} → [${id(q)}](knowledge.md#${id(q)})`),
+  ...questions.filter(q => q.post === index).map((q, i) => `${i + 1}. ${q.title} → [${id(q)}](真题-按知识点.md#${id(q)})`),
   "", `**小结**：${index ? "重点是库存一致性与可靠投递。" : "重点是 Java 基础与查询性能。"}`,
 ].join("\n")).join("\n\n---\n\n") + "\n";
 

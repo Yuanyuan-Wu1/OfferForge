@@ -128,24 +128,16 @@ class ReviewWriter:
         self.path = library.files["knowledge"]
         self.lock = threading.Lock()
 
-    def _read(self) -> tuple[bytes, list[str], str]:
-        raw = self.path.read_bytes()
+    def _read(self, path: Path) -> tuple[bytes, list[str], str]:
+        raw = path.read_bytes()
         bom = b"\xef\xbb\xbf" if raw.startswith(b"\xef\xbb\xbf") else b""
         text = raw[len(bom):].decode("utf-8")
         newline = "\r\n" if "\r\n" in text else "\n"
         return bom, text.split(newline), newline
 
-    def _write(self, bom: bytes, lines: list[str], newline: str) -> None:
-        data = bom + newline.join(lines).encode("utf-8")
-        fd, tmp = tempfile.mkstemp(prefix=".offerlib-", dir=str(self.path.parent))
-        try:
-            with os.fdopen(fd, "wb") as f:
-                f.write(data)
-            os.replace(tmp, self.path)
-        except BaseException:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
-            raise
+    @staticmethod
+    def _write(path: Path, bom: bytes, lines: list[str], newline: str) -> None:
+        atomic_workspace_write(path, bom + newline.join(lines).encode("utf-8"))
 
     @staticmethod
     def _locate(lines: list[str], qid: str) -> dict:
@@ -177,7 +169,8 @@ class ReviewWriter:
             raise ReviewError(HTTPStatus.CONFLICT, f"{qid} 缺少「状态」或「得分点」行")
         return info
 
-    def append(self, body: dict) -> None:
+    def append(self, body: dict, file: Path | None = None) -> None:
+        path = self.path if file is None else file
         qid, line, n = body.get("id", ""), body.get("line", ""), body.get("points")
         expect, new_status = body.get("expectStatus"), body.get("status")
         if not re.fullmatch(r"\d{4}-\d{2}-\d{2} .+", line) or "\n" in line or "\r" in line:
@@ -185,7 +178,7 @@ class ReviewWriter:
         if new_status not in STATUSES:
             raise ReviewError(HTTPStatus.BAD_REQUEST, "状态只能是 ✅ 🟡 ❌")
         with self.lock:
-            bom, lines, nl = self._read()
+            bom, lines, nl = self._read(path)
             info = self._locate(lines, qid)
             m = re.match(r"^- 得分点（(\d+)）", lines[info["points"]])
             if not m or int(m.group(1)) != n:
@@ -195,14 +188,15 @@ class ReviewWriter:
                 raise ReviewError(HTTPStatus.CONFLICT, f"{qid} 的状态已经变成 {cur}，请刷新后重来")
             lines[info["status"]] = f"- 状态：{new_status}"
             lines.insert(info["points"], f"- 复习：{line}")  # 复习行紧挨在得分点之前，也就是已有复习行之后
-            self._write(bom, lines, nl)
+            self._write(path, bom, lines, nl)
 
-    def undo(self, body: dict) -> None:
+    def undo(self, body: dict, file: Path | None = None) -> None:
+        path = self.path if file is None else file
         qid, line, prev, cur_expect = body.get("id", ""), body.get("line", ""), body.get("prevStatus"), body.get("status")
         if prev not in STATUSES:
             raise ReviewError(HTTPStatus.BAD_REQUEST, "状态只能是 ✅ 🟡 ❌")
         with self.lock:
-            bom, lines, nl = self._read()
+            bom, lines, nl = self._read(path)
             info = self._locate(lines, qid)
             if not info["reviews"] or lines[info["reviews"][-1]] != f"- 复习：{line}":
                 raise ReviewError(HTTPStatus.CONFLICT, f"{qid} 的最后一条复习记录不是这次写入的，没有撤销")
@@ -211,7 +205,7 @@ class ReviewWriter:
                 raise ReviewError(HTTPStatus.CONFLICT, f"{qid} 的状态已经变成 {cur}，没有撤销")
             lines[info["status"]] = f"- 状态：{prev}"
             del lines[info["reviews"][-1]]
-            self._write(bom, lines, nl)
+            self._write(path, bom, lines, nl)
 
 GRADE_SYSTEM = """你是面试复习的判分助手。用户在复习一道后端 / AI 面试题，下面给出题目、标准得分点和用户的回答。
 你的任务：逐条判断每个得分点在用户回答里是「hit（答出）」「miss（没提到）」还是「wrong（提到了但说错）」。
@@ -984,7 +978,7 @@ class Projects:
 
 
 
-WORKSPACE_ROUTES = {"/api/workspace", "/api/file", "/api/list"}
+WORKSPACE_ROUTES = {"/api/workspace", "/api/file", "/api/list", "/api/tree"}
 WORKSPACE_BODY_LIMIT = 32 * 1024 * 1024
 WINDOWS_DEVICE = re.compile(r"^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)", re.IGNORECASE)
 
@@ -1019,6 +1013,34 @@ def atomic_workspace_write(target: Path, data: bytes) -> None:
         Path(tmp).unlink(missing_ok=True)
 
 
+def workspace_tree(root: Path, rel: str) -> list[dict]:
+    target = workspace_path(root, rel, allow_root=True)
+    if any(part.startswith(".") for part in (*Path(rel).parts, *target.relative_to(root).parts)):
+        return []
+    files = []
+    for directory, folders, names in os.walk(target):
+        parent = Path(directory)
+
+        def allowed(name: str) -> bool:
+            candidate = parent / name
+            if name.startswith(".") or candidate.is_symlink():
+                return False
+            try:
+                return workspace_path(root, candidate.relative_to(root).as_posix()) == candidate
+            except ReviewError:
+                return False
+
+        folders[:] = sorted(name for name in folders if allowed(name))
+        for name in sorted(names):
+            file = parent / name
+            if file.suffix.lower() != ".md" or not allowed(name) or not file.is_file():
+                continue
+            data = file.read_bytes()
+            files.append({"relPath": file.relative_to(target).as_posix(), "repoPath": file.relative_to(root).as_posix(),
+                          "name": name, "sha": hashlib.sha256(data).hexdigest(), "size": len(data)})
+    return files
+
+
 def make_handler(library: Library, projects: Projects, writer: ReviewWriter, grader: Grader, asr: Asr,
                  activity: ActivityLog, git_sync: GitSyncManager, shutdown_fn):
     repo_root = (git_sync.repo or library.notes_dir).resolve()
@@ -1046,13 +1068,20 @@ def make_handler(library: Library, projects: Projects, writer: ReviewWriter, gra
                     if project.get("pages") else {}))
             for project in projects.items
         ]
+        paths = {key: portable_path(path) for key, path in library.files.items()}
+        knowledge = Path(paths["knowledge"])
+        root = knowledge.parent
+        if root.name == "面经" and root.parent.name == "题库":
+            root = root.parent
         return {
             "schemaVersion": 1, "name": repo_root.name or "OfferForge",
             "modules": {"questions": True, "projects": True, "diary": True},
-            "paths": {**{key: portable_path(path) for key, path in library.files.items()},
+            "paths": {**paths,
                       "profiles": "profile/projects.json", "diaryState": "diary/lens-state.json",
                       "diaryEntriesDir": "diary/entries", "activity": "meta/activity.json"},
             "projects": registered,
+            "library": {"root": "" if root == Path(".") else root.as_posix(), "defaultReviewable": False,
+                        "reviewRules": {knowledge.relative_to(root).as_posix(): True}},
         }
 
     def active_projects():
@@ -1155,10 +1184,20 @@ def make_handler(library: Library, projects: Projects, writer: ReviewWriter, gra
                     return self.send_json(grader.grade(body))
                 if path == "/api/summary/points":
                     return self.send_json(grader.knowledge_list(body))
+                if not isinstance(body, dict):
+                    raise ValueError("请求体必须为 JSON 对象")
                 with git_sync.lock:
                     if git_sync.stopped.is_set():
                         return self.send_json_status(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "OfferForge 正在关闭"})
-                    actions[path](body)
+                    if "file" in body:
+                        file = workspace_path(repo_root, body["file"])
+                        if Path(body["file"]).suffix.lower() != ".md" or file.suffix.lower() != ".md":
+                            raise ReviewError(HTTPStatus.BAD_REQUEST, "复习文件必须是 Markdown")
+                        if not file.is_file():
+                            raise ReviewError(HTTPStatus.NOT_FOUND, "找不到复习文件")
+                        actions[path](body, file)
+                    else:
+                        actions[path](body)
                     git_sync.notify_review_write()
             except GradeError as e:
                 return self.send_json_status(HTTPStatus.BAD_GATEWAY, {"error": str(e)})
@@ -1213,7 +1252,12 @@ def make_handler(library: Library, projects: Projects, writer: ReviewWriter, gra
         def read_workspace(self, route: str, query: dict) -> None:
             try:
                 if route == "/api/workspace":
+                    target = workspace_path(repo_root, "workspace.json")
+                    if target.is_file():
+                        return self.send_file(target)
                     return self.send_json(workspace())
+                if route == "/api/tree":
+                    return self.send_json({"files": workspace_tree(repo_root, query.get("path", ""))})
                 rel = query.get("path", "" if route == "/api/list" else None)
                 target = workspace_path(repo_root, rel, allow_root=route == "/api/list")
                 if route == "/api/file" and target.is_file():
