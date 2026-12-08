@@ -91,6 +91,163 @@ def merge_knowledge_reviews(base_text: str, local_text: str, remote_text: str) -
     return "".join(local), count
 
 
+def _int_indices(values) -> list[int]:
+    if not isinstance(values, list):
+        return []
+    return sorted({v for v in values if isinstance(v, int) and not isinstance(v, bool) and v >= 0})
+
+
+def _pick_newer(a: dict, b: dict, time_a: float, time_b: float) -> dict:
+    if time_b > time_a:
+        return b
+    if time_a == time_b and json.dumps(b, sort_keys=True, ensure_ascii=False) > json.dumps(a, sort_keys=True, ensure_ascii=False):
+        return b
+    return a
+
+
+def merge_diary_json(local_text: str, remote_text: str) -> str:
+    """Date-keyed conflict-free merge for DiaryLens state JSON (mirrors src/core/diary-merge.ts)."""
+    a = json.loads(local_text)
+    b = json.loads(remote_text)
+    if not isinstance(a, dict) or not isinstance(b, dict) or not isinstance(a.get("entries"), list) or not isinstance(b.get("entries"), list):
+        raise ValueError("无效的日记状态 JSON")
+    a_upd = float(a.get("updatedAt") or 0)
+    b_upd = float(b.get("updatedAt") or 0)
+    first, second = (b, a) if b_upd > a_upd else (a, b)
+
+    # 1. Entries merged by date (newer importedAt wins)
+    entries_by_date: dict[str, dict] = {}
+    for src in (a, b):
+        for entry in src.get("entries") or []:
+            if not isinstance(entry, dict) or not isinstance(entry.get("date"), str):
+                continue
+            d = entry["date"]
+            prev = entries_by_date.get(d)
+            entries_by_date[d] = entry if prev is None else _pick_newer(
+                prev, entry, float(prev.get("importedAt") or 0), float(entry.get("importedAt") or 0)
+            )
+    entries = [entries_by_date[d] for d in sorted(entries_by_date)]
+
+    # 2. Categories merged by id
+    cats_by_id: dict[str, dict] = {}
+    for src in (first, second):
+        for cat in src.get("categories") or []:
+            if not isinstance(cat, dict) or not cat.get("id"):
+                continue
+            cid = str(cat["id"])
+            if cid not in cats_by_id:
+                cats_by_id[cid] = dict(cat)
+            elif isinstance(cat.get("tags"), list) or isinstance(cats_by_id[cid].get("tags"), list):
+                tags_by_id = {}
+                for t in [*(cats_by_id[cid].get("tags") or []), *(cat.get("tags") or [])]:
+                    if isinstance(t, dict) and t.get("id") and str(t["id"]) not in tags_by_id:
+                        tags_by_id[str(t["id"])] = t
+                cats_by_id[cid]["tags"] = list(tags_by_id.values())
+
+    # 3. Tasks merged by id -> segments merged by name -> refs unioned by date
+    tasks_by_id: dict[str, dict] = {}
+    for src in (first, second):
+        for task in src.get("tasks") or []:
+            if not isinstance(task, dict) or not task.get("id"):
+                continue
+            tid = str(task["id"])
+            if tid not in tasks_by_id:
+                tasks_by_id[tid] = json.loads(json.dumps(task))
+                continue
+            cur = tasks_by_id[tid]
+            segs = {str(s["name"]): s for s in (cur.get("segments") or []) if isinstance(s, dict) and s.get("name")}
+            for seg in task.get("segments") or []:
+                if not isinstance(seg, dict) or not seg.get("name"):
+                    continue
+                sname = str(seg["name"])
+                if sname not in segs:
+                    segs[sname] = json.loads(json.dumps(seg))
+                else:
+                    refs = dict(segs[sname].get("refs") or {})
+                    for d, idxs in (seg.get("refs") or {}).items():
+                        refs[d] = _int_indices([*(refs.get(d) or []), *(idxs if isinstance(idxs, list) else [])])
+                    segs[sname]["refs"] = {d: refs[d] for d in sorted(refs)}
+            cur["segments"] = list(segs.values())
+
+    # 4. Daily cells deduplicated by (date, cat, label, tag)
+    daily_map: dict[tuple, dict] = {}
+    for src in (first, second):
+        for cell in src.get("daily") or []:
+            if not isinstance(cell, dict) or not cell.get("date") or not cell.get("cat"):
+                continue
+            key = (str(cell.get("date")), str(cell.get("cat")), str(cell.get("label") or ""), str(cell.get("tag") or ""))
+            if key not in daily_map:
+                daily_map[key] = dict(cell, paras=_int_indices(cell.get("paras")))
+            else:
+                daily_map[key]["paras"] = _int_indices([*daily_map[key]["paras"], *(cell.get("paras") or [])])
+    daily = [daily_map[k] for k in sorted(daily_map)]
+
+    # 5. Days & weekly merged by date/week key
+    days: dict[str, dict] = {}
+    a_days, b_days = a.get("days") or {}, b.get("days") or {}
+    for d in sorted(set(a_days) | set(b_days)):
+        if d in a_days and d in b_days and isinstance(a_days[d], dict) and isinstance(b_days[d], dict):
+            winner = _pick_newer(a_days[d], b_days[d], float(a_days[d].get("analyzedAt") or a_upd), float(b_days[d].get("analyzedAt") or b_upd))
+            other = b_days[d] if winner is a_days[d] else a_days[d]
+            days[d] = {**other, **winner}
+        else:
+            days[d] = a_days[d] if d in a_days else b_days[d]
+
+    weekly: dict[str, dict] = {}
+    a_wk, b_wk = a.get("weekly") or {}, b.get("weekly") or {}
+    for w in sorted(set(a_wk) | set(b_wk)):
+        if w in a_wk and w in b_wk and isinstance(a_wk[w], dict) and isinstance(b_wk[w], dict):
+            weekly[w] = _pick_newer(a_wk[w], b_wk[w], float(a_wk[w].get("generatedAt") or 0), float(b_wk[w].get("generatedAt") or 0))
+        else:
+            weekly[w] = a_wk[w] if w in a_wk else b_wk[w]
+
+    created_candidates = [int(v) for v in (a.get("createdAt"), b.get("createdAt")) if isinstance(v, (int, float)) and v > 0]
+    name = a.get("name") if len(a.get("entries") or []) > len(b.get("entries") or []) else (first.get("name") or second.get("name") or "我的日记")
+    merged = {
+        "version": 1,
+        "name": name,
+        "entries": entries,
+        "categories": list(cats_by_id.values()),
+        "categoriesLocked": bool(a.get("categoriesLocked")) or bool(b.get("categoriesLocked")),
+        "tasks": list(tasks_by_id.values()),
+        "daily": daily,
+        "days": days,
+        "weekly": weekly,
+        "createdAt": min(created_candidates) if created_candidates else 0,
+        "updatedAt": int(max(a_upd, b_upd)),
+    }
+    return json.dumps(merged, ensure_ascii=False, indent=2) + "\n"
+
+
+def merge_activity_json(local_text: str, remote_text: str) -> str:
+    """Deduplicated union merge for meta/activity.json (mirrors src/core/activity-merge.ts)."""
+    a = json.loads(local_text)
+    b = json.loads(remote_text)
+    if not isinstance(a, dict) or not isinstance(b, dict):
+        raise ValueError("无效的活动日志 JSON")
+    by_key: dict[tuple, dict] = {}
+    for src in (a, b):
+        for ev in src.get("events") or []:
+            if not isinstance(ev, dict):
+                continue
+            key = (str(ev.get("date") or ""), str(ev.get("type") or ""), str(ev.get("id") or ev.get("title") or ""))
+            cur = by_key.get(key)
+            if cur is None:
+                item = dict(ev)
+                if isinstance(item.get("ids"), list):
+                    item["ids"] = sorted(set(item["ids"]))
+                by_key[key] = item
+                continue
+            winner = ev if str(ev.get("at") or "") > str(cur.get("at") or "") else cur
+            merged_ev = dict(winner)
+            if isinstance(cur.get("ids"), list) or isinstance(ev.get("ids"), list):
+                merged_ev["ids"] = sorted(set([*(cur.get("ids") or []), *(ev.get("ids") or [])]))
+            by_key[key] = merged_ev
+    sinces = sorted(s for s in (a.get("since"), b.get("since")) if isinstance(s, str) and s)
+    events = [ev for _, ev in sorted(by_key.items(), key=lambda pair: (str(pair[1].get("date") or ""), str(pair[1].get("at") or ""), pair[0]))]
+    return json.dumps({"since": sinces[0] if sinces else "", "events": events}, ensure_ascii=False, indent=2) + "\n"
+
+
 def _git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["git", "--literal-pathspecs", *args], cwd=repo, capture_output=True,
@@ -291,6 +448,20 @@ class GitSyncManager:
         self.git("commit", "--only", "-m", f"sync(desktop): {label} ({_now().replace('T', ' ')})", "--", *dirty)
         return True
 
+    def _json_mergers(self) -> dict[str, str]:
+        diary_path, activity_path = "diary/lens-state.json", "meta/activity.json"
+        ws_file = self.repo / "workspace.json"
+        if ws_file.is_file():
+            try:
+                paths = (json.loads(ws_file.read_text(encoding="utf-8-sig")) or {}).get("paths") or {}
+                if isinstance(paths.get("diaryState"), str) and paths["diaryState"].strip():
+                    diary_path = paths["diaryState"].strip().lstrip("/")
+                if isinstance(paths.get("activity"), str) and paths["activity"].strip():
+                    activity_path = paths["activity"].strip().lstrip("/")
+            except (OSError, ValueError):
+                pass
+        return {diary_path: "diary", activity_path: "activity"}
+
     def _integrate(self, remote_head: str) -> bool:
         local_head = _output(self.git("rev-parse", "HEAD"))
         base = _output(self.git("merge-base", local_head, remote_head))
@@ -299,12 +470,15 @@ class GitSyncManager:
             result = self.git("diff", "--name-only", "-z", *args)
             return set(result.stdout.decode("utf-8", errors="surrogateescape").split("\0")) - {""}
 
+        json_mergers = self._json_mergers()
         originals = {}
+        auto_mergeable = set(json_mergers)
         for path in diff_paths(base, local_head) & diff_paths(base, remote_head):
             target = self.repo / path
             if (target.suffix.lower() == ".md" and self._watched(path) and not target.is_symlink()
                     and target.resolve().is_relative_to(self.watch_root) and target.is_file()):
                 originals[path] = target.read_bytes()
+                auto_mergeable.add(path)
         try:
             result = self.git("rebase", "--no-autostash", remote_head, check=False)
         except subprocess.TimeoutExpired:
@@ -314,7 +488,7 @@ class GitSyncManager:
             return False
         conflicts = diff_paths("--diff-filter=U")
         abort = self.git("rebase", "--abort", check=False)
-        if abort.returncode or not conflicts or not conflicts <= originals.keys():
+        if abort.returncode or not conflicts or not conflicts <= auto_mergeable:
             result.check_returncode()
 
         def normalize(text: str) -> str:
@@ -326,10 +500,19 @@ class GitSyncManager:
             if not (self.repo / _output(self.git("rev-parse", "--git-path", "MERGE_HEAD"))).exists():
                 raise ValueError("无法准备笔记合并")
             conflicts = diff_paths("--diff-filter=U")
-            if not conflicts or not conflicts <= originals.keys():
+            if not conflicts or not conflicts <= auto_mergeable:
                 raise ValueError("其他笔记文件也有 Git 冲突，请手动合并")
             merged_files = {}
             for path in sorted(conflicts):
+                if path in json_mergers:
+                    local_text = self.git("show", f"{local_head}:{path}").stdout.decode("utf-8")
+                    remote_text = self.git("show", f"{remote_head}:{path}").stdout.decode("utf-8")
+                    merged_files[path] = (
+                        merge_diary_json(local_text, remote_text)
+                        if json_mergers[path] == "diary"
+                        else merge_activity_json(local_text, remote_text)
+                    )
+                    continue
                 base_text, local_text, remote_text = (
                     self.git("show", f"{ref}:{path}").stdout.decode("utf-8") for ref in (base, local_head, remote_head)
                 )
@@ -347,8 +530,8 @@ class GitSyncManager:
             if self.git("diff", "--name-only").stdout:
                 raise ValueError("合并期间笔记再次变更，请重试")
             tree = _output(self.git("write-tree"))
-            commit = _output(self.git("commit-tree", tree, "-p", remote_head, "-m", "sync(desktop): merge phone reviews"))
-            self.git("update-ref", "-m", "OfferLib: merge phone reviews", "HEAD", commit, local_head)
+            commit = _output(self.git("commit-tree", tree, "-p", remote_head, "-m", "sync(desktop): merge remote changes"))
+            self.git("update-ref", "-m", "OfferForge: merge remote changes", "HEAD", commit, local_head)
         except (OSError, ValueError, subprocess.SubprocessError):
             self.git("merge", "--abort", check=False)
             raise

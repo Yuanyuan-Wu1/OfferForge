@@ -333,6 +333,81 @@ class GitSyncTests(unittest.TestCase):
         self.assertEqual(git(self.remote, "show", "HEAD:项目精讲/demo.html"), "<h1>hi</h1>\n")
         self.assertEqual(git(self.remote, "show", "HEAD:项目文档/doc.md"), "# doc\n")
 
+    def test_diary_and_activity_json_conflicts_auto_merge(self):
+        cfg = dict(
+            notesDir=str(self.desktop), knowledgeFile=KNOWLEDGE, postsFile="posts.md",
+            sync=dict(repoDir=str(self.desktop), watchScope="repo", watchGlobs=["**/*"],
+                      branch="main", pollSeconds=0.1, debounceSeconds=0.1, pullOnStart=False),
+        )
+        manager = GitSyncManager(cfg, server.Library(cfg), self.root)
+
+        # 1. Add/add conflict: phone creates empty shells while desktop creates real diary + activity
+        (self.phone / "diary").mkdir()
+        (self.phone / "meta").mkdir()
+        write(self.phone / "diary/lens-state.json", json.dumps({
+            "version": 1, "name": "我的日记", "entries": [], "categories": [], "categoriesLocked": False,
+            "tasks": [], "daily": [], "days": {}, "weekly": {}, "createdAt": 200, "updatedAt": 200,
+        }, ensure_ascii=False))
+        write(self.phone / "meta/activity.json", json.dumps({"since": "", "events": []}, ensure_ascii=False))
+        git(self.phone, "add", "-A")
+        git(self.phone, "commit", "-m", "phone init empty diary and activity")
+        git(self.phone, "push", "origin", "main")
+
+        (self.desktop / "diary").mkdir()
+        (self.desktop / "meta").mkdir()
+        write(self.desktop / "diary/lens-state.json", json.dumps({
+            "version": 1, "name": "我的日记",
+            "entries": [{"date": "2026-12-06", "paras": ["刷了 Redis"], "importedAt": 100}],
+            "categories": [{"id": "study", "name": "学习", "mode": "bars", "color": "#2563eb"}],
+            "categoriesLocked": True, "tasks": [], "daily": [],
+            "days": {"2026-12-06": {"mood": 4, "summary": "状态不错", "analyzedAt": 150}},
+            "weekly": {}, "createdAt": 100, "updatedAt": 150,
+        }, ensure_ascii=False))
+        write(self.desktop / "meta/activity.json", json.dumps({
+            "since": "2026-12-06",
+            "events": [{"date": "2026-12-06", "at": "2026-12-06T10:00:00", "type": "graded", "id": "redis", "to": "✅"}],
+        }, ensure_ascii=False))
+        pushed = manager.flush()
+        self.assertTrue(pushed["ok"] and pushed["pushed"] and pushed["merged"], pushed)
+        remote_diary = json.loads(git(self.remote, "show", "HEAD:diary/lens-state.json"))
+        remote_act = json.loads(git(self.remote, "show", "HEAD:meta/activity.json"))
+        self.assertEqual([e["date"] for e in remote_diary["entries"]], ["2026-12-06"])
+        self.assertTrue(remote_diary["categoriesLocked"])
+        self.assertEqual(len(remote_act["events"]), 1)
+
+        # 2. Simultaneous 3-file conflict: knowledge.md + diary/lens-state.json + meta/activity.json
+        git(self.phone, "pull", "--rebase", "origin", "main")
+        write(self.phone / KNOWLEDGE, PHONE)
+        p_diary = json.loads((self.phone / "diary/lens-state.json").read_text(encoding="utf-8"))
+        p_diary["entries"].append({"date": "2026-12-07", "paras": ["手机打卡"], "importedAt": 300})
+        p_diary["updatedAt"] = 300
+        write(self.phone / "diary/lens-state.json", json.dumps(p_diary, ensure_ascii=False))
+        p_act = json.loads((self.phone / "meta/activity.json").read_text(encoding="utf-8"))
+        p_act["events"].append({"date": "2026-12-07", "at": "2026-12-07T09:00:00", "type": "graded", "id": "mysql", "to": "🟡"})
+        write(self.phone / "meta/activity.json", json.dumps(p_act, ensure_ascii=False))
+        git(self.phone, "add", "-A")
+        git(self.phone, "commit", "-m", "phone review + diary + activity")
+        git(self.phone, "push", "origin", "main")
+
+        write(self.desktop / KNOWLEDGE, DESKTOP)
+        d_diary = json.loads((self.desktop / "diary/lens-state.json").read_text(encoding="utf-8"))
+        d_diary["entries"].append({"date": "2026-12-05", "paras": ["电脑补记"], "importedAt": 250})
+        d_diary["updatedAt"] = 250
+        write(self.desktop / "diary/lens-state.json", json.dumps(d_diary, ensure_ascii=False))
+        d_act = json.loads((self.desktop / "meta/activity.json").read_text(encoding="utf-8"))
+        d_act["events"].append({"date": "2026-12-05", "at": "2026-12-05T18:00:00", "type": "question", "id": "jvm"})
+        write(self.desktop / "meta/activity.json", json.dumps(d_act, ensure_ascii=False))
+        pushed2 = manager.flush()
+        self.assertTrue(pushed2["ok"] and pushed2["pushed"] and pushed2["merged"], pushed2)
+        final_diary = json.loads(git(self.remote, "show", "HEAD:diary/lens-state.json"))
+        final_act = json.loads(git(self.remote, "show", "HEAD:meta/activity.json"))
+        final_md = git(self.remote, "show", f"HEAD:{KNOWLEDGE}")
+        self.assertEqual([e["date"] for e in final_diary["entries"]], ["2026-12-05", "2026-12-06", "2026-12-07"])
+        self.assertEqual(len(final_act["events"]), 3)
+        self.assertIn("- 答案：desktop answer\r\n", final_md)
+        self.assertIn("- 复习：2026-12-07 2/2\r\n", final_md)
+        self.assertIn('<a id="new"></a>', final_md)
+
 class WorkspaceTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
