@@ -153,7 +153,7 @@ The first visit opens **demo mode**, so you can try the library, cards, import, 
 4. (Optional) Under **设置 → 模型配置 (Model)** enter a DeepSeek or other API key to unlock grading, import, project analysis and journal analysis.
 
 > [!TIP]
-> The token and API key are stored only in this browser's local storage and are never uploaded to any server. Enter them once on each device.
+> The token and API key are stored only in this browser's local storage and are never uploaded to any server. Enter them once on each device. With the local companion, the model settings (including the API key) are also written to the companion's `secrets.json` (git-ignored) and restored on startup, so changing the port or browser does not lose them.
 
 ### Option 3: desktop companion
 

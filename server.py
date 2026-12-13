@@ -438,6 +438,30 @@ def read_secrets(path: Path) -> dict:
         return {}
 
 
+LLM_FIELDS = ("preset", "baseUrl", "model", "apiKey")
+_secrets_lock = threading.Lock()
+
+
+def read_llm_settings(path: Path) -> dict:
+    """前端「模型配置」存在 secrets.json 的 llm 字段里，换端口、换浏览器都不丢。"""
+    llm = read_secrets(path).get("llm")
+    return {k: str(llm.get(k, "")) for k in LLM_FIELDS if isinstance(llm, dict) and isinstance(llm.get(k), str)}
+
+
+def write_llm_settings(path: Path, body: dict) -> dict:
+    llm = {k: str(body[k]).strip() for k in LLM_FIELDS if isinstance(body.get(k), str)}
+    with _secrets_lock:
+        data = read_secrets(path)
+        if llm.get("apiKey"):
+            data["llm"] = llm
+        else:
+            data.pop("llm", None)  # 清空 Key（或不记住）时一并删除
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+    return {"ok": True, "saved": bool(llm.get("apiKey"))}
+
+
 class WebSocket:
     """够用的 WebSocket 客户端（RFC 6455，只用标准库）：握手、带掩码发送、收文本帧、回 pong。"""
 
@@ -1146,7 +1170,7 @@ def make_handler(library: Library, projects: Projects, writer: ReviewWriter, gra
             actions = {"/api/review": writer.append, "/api/review/undo": writer.undo, "/api/grade": None, "/api/summary/points": None}
             sync_actions = {"/api/sync/pull": git_sync.pull_latest, "/api/sync/push": git_sync.sync_push,
                             "/api/sync/flush": git_sync.sync_push}
-            if (path not in actions and path not in sync_actions and path not in {"/api/shutdown", "/api/workspace", "/api/file"}
+            if (path not in actions and path not in sync_actions and path not in {"/api/shutdown", "/api/workspace", "/api/file", "/api/llm-settings"}
                     and not path.startswith("/api/asr/")):
                 return self.send_error(HTTPStatus.NOT_FOUND)
             # 防止其他网页跨站写入：要求自定义请求头（跨站请求会先被预检拦下），并核对 Origin
@@ -1165,6 +1189,15 @@ def make_handler(library: Library, projects: Projects, writer: ReviewWriter, gra
                 return
             if path in WORKSPACE_ROUTES:
                 return self.write_workspace(path)
+            if path == "/api/llm-settings":
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                    body = json.loads(self.rfile.read(min(length, 64 * 1024)).decode("utf-8"))
+                    if not isinstance(body, dict):
+                        raise ValueError("请求体必须为 JSON 对象")
+                    return self.send_json(write_llm_settings(grader.path, body))
+                except (ValueError, OSError) as ex:
+                    return self.send_json_status(HTTPStatus.BAD_REQUEST, {"error": str(ex)})
             if path.startswith("/api/asr/"):
                 return self.handle_asr(path, {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items()})
             if path in sync_actions:
@@ -1317,6 +1350,12 @@ def make_handler(library: Library, projects: Projects, writer: ReviewWriter, gra
                 return self.send_json(library.snapshot())
             if path == "/api/grade/status":
                 return self.send_json(grader.status())
+            if path == "/api/llm-settings":
+                # 含密钥：要求自定义请求头（跨站读取会被预检拦下），且只认本机地址的 Host（防 DNS 重绑定）
+                host = self.headers.get("Host", "").rsplit(":", 1)[0].strip("[]")
+                if self.headers.get("X-OfferForge") != "1" or host not in {"127.0.0.1", "localhost", "::1"}:
+                    return self.send_json_status(HTTPStatus.FORBIDDEN, {"error": "拒绝跨站读取"})
+                return self.send_json(read_llm_settings(grader.path))
             if path == "/api/activity":
                 return self.send_json(activity.payload())
             if path == "/api/asr/status":

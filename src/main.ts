@@ -6,9 +6,9 @@ import "./styles/theme-neon.css";
 import {
   applyReviewOpsToMarkdown, buildLibraryTree, cacheFolderForOffline, compactPendingOps, createStorageAdapter, DEFAULT_PROFILES_DATA,
   DEFAULT_WORKSPACE_CONFIG, detectDocKind, emptyDiaryProject, getCachedLibraryText, idbGet, idbSet, idbUpdate, isMockLLM,
-  libraryFile, libraryFiles, libraryParent, loadDeviceSettings, LLMError, mergeActivityData, mergeDiaryProjects,
+  libraryFile, libraryFiles, libraryParent, loadCompanionLLM, loadDeviceSettings, LLMError, mergeCompanionLLM, mergeActivityData, mergeDiaryProjects,
   mergeMultiBankLibraries, normalizeDiaryProject, normalizeProfilesData, normalizeWorkspaceConfig, normalizeLibraryPath,
-  parseDocNote, parseKnowledge, presetFields, readTextCached, resolveLibraryLink, saveDeviceSettings, saveLibraryText,
+  parseDocNote, parseKnowledge, presetFields, readTextCached, resolveLibraryLink, saveCompanionLLM, saveDeviceSettings, saveLibraryText,
   type ActivityData, type ActivityEvent, type DeviceSettings, type DiaryProject, type LLMSettings, type ProfilesStoreData,
   type LibraryTreeFile, type RemoteFile, type ReviewOp, type StorageAdapter, type SyncStatusInfo, type WorkspaceConfig,
 } from "./core";
@@ -741,8 +741,13 @@ const ctx: AppContext = {
   },
   async applySettings(next, opts) {
     const prevKey = key();
+    const prevLLM = JSON.stringify(state.settings.llm);
     state.settings = next;
     saveDeviceSettings(next);
+    if (state.companionDetected && JSON.stringify(next.llm) !== prevLLM) {
+      // 模型配置同时写进本地伴侣的 secrets.json，换端口、换浏览器后启动时再读回来
+      if (!await saveCompanionLLM(state.settings.localCompanion.baseUrl, next.llm)) toast("模型配置未能写入本地伴侣，只保存在了本机浏览器", "warn");
+    }
     applyTheme(next);
     if (opts?.reconnect || key() !== prevKey) {
       state.adapter = createStorageAdapter(effectiveSettings(next));
@@ -848,6 +853,18 @@ async function boot(): Promise<void> {
       saveDeviceSettings(state.settings);
       state.adapter = createStorageAdapter(state.settings);
       toast("已检测到本地伴侣，自动切换到本地模式", "ok");
+    }
+    if (state.companionDetected) {
+      const base = state.settings.localCompanion.baseUrl;
+      const saved = await loadCompanionLLM(base);
+      const merged = mergeCompanionLLM(state.settings, saved);
+      if (merged) {
+        state.settings = merged;
+        saveDeviceSettings(merged);
+        notify("settings");
+      } else if (saved && !saved.apiKey && state.settings.llm.apiKey && state.settings.llm.rememberKey) {
+        await saveCompanionLLM(base, state.settings.llm); // 旧版只存在浏览器里的 Key：迁移到 secrets.json
+      }
     }
   }
   await loadAll();

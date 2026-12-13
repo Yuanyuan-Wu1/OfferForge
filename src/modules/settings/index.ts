@@ -63,6 +63,7 @@ function readProfileForm(root: ParentNode, base: ProjectProfile): ProjectProfile
 export function mountSettings(root: HTMLElement, ctx: AppContext, route: Route): ModuleInstance {
   const st = ctx.state;
   let draft: DeviceSettings = structuredClone(st.settings);
+  let shownLLM = JSON.stringify(st.settings.llm);
   let showToken = false, showKey = false;
   let testResult: { ok: boolean; message: string; repoEmpty?: boolean } | null = null;
   let llmResult: { ok: boolean; message: string } | null = null;
@@ -134,7 +135,7 @@ export function mountSettings(root: HTMLElement, ctx: AppContext, route: Route):
         <label class="check"><input data-llm="jsonMode" type="checkbox" ${l.jsonMode ? "checked" : ""}><span>JSON 输出模式（response_format）</span></label>
         <label class="field inline"><span>温度</span><input data-llm="temperature" type="number" min="0" max="2" step="0.1" value="${l.temperature}"></label>
       </div>
-      <p class="muted small">Key 只保存在本机浏览器，请求由浏览器直连模型服务商。${st.settings.storageMode === "demo" && !l.apiKey ? "演示模式下未填 Key 时，AI 功能会自动用规则模拟。" : ""}</p>
+      <p class="muted small">${st.companionDetected ? "Key 保存在本机浏览器，并同步到本地伴侣的 secrets.json（不进 git），换端口或换浏览器也不会丢" : "Key 只保存在本机浏览器"}；请求由浏览器直连模型服务商。${st.settings.storageMode === "demo" && !l.apiKey ? "演示模式下未填 Key 时，AI 功能会自动用规则模拟。" : ""}</p>
       ${llmResult ? `<div class="result-box ${llmResult.ok ? "ok" : "bad"}">${llmResult.ok ? "✅" : "⚠️"} ${esc(llmResult.message)}</div>` : ""}
       <div class="row-actions">
         <button class="btn" data-test-llm ${busy ? "disabled" : ""}>${busy === "llm" ? "测试中…" : "测试模型连接"}</button>
@@ -316,6 +317,7 @@ export function mountSettings(root: HTMLElement, ctx: AppContext, route: Route):
     if (el("[data-save-llm]")) {
       await ctx.applySettings({ ...st.settings, llm: draft.llm });
       draft = { ...draft, llm: structuredClone(st.settings.llm) };
+      shownLLM = JSON.stringify(st.settings.llm);
       ctx.toast("模型配置已保存", "ok");
       rerender();
       return;
@@ -495,6 +497,12 @@ export function mountSettings(root: HTMLElement, ctx: AppContext, route: Route):
   root.addEventListener("change", onChange);
   const unsubscribe = ctx.subscribe(reason => {
     if (reason === "profiles" || reason === "sync" || reason === "workspace" || reason === "all") rerender();
+    // 启动时从本地伴侣读回模型配置：草稿没改过就跟上最新设置
+    if (reason === "settings" && JSON.stringify(draft.llm) === shownLLM) {
+      draft = { ...draft, llm: structuredClone(st.settings.llm) };
+      shownLLM = JSON.stringify(st.settings.llm);
+      rerender();
+    }
   });
 
   function applyRoute(r: Route) {

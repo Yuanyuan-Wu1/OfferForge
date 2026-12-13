@@ -71,3 +71,37 @@ export function saveDeviceSettings(settings: DeviceSettings): void {
     else sessionStorage.setItem(API_KEY, settings.llm.apiKey);
   } catch { /* Storage can be disabled by the browser. */ }
 }
+
+/* 本地伴侣：模型配置（含 API Key）存在伴侣的 secrets.json，换端口、换浏览器都不丢。 */
+type CompanionLLM = Partial<Pick<LLMSettings, "preset" | "baseUrl" | "model" | "apiKey">>;
+const companionUrl = (base: string) => base.trim().replace(/\/+$/, "") + "/api/llm-settings";
+
+export async function loadCompanionLLM(base: string): Promise<CompanionLLM | null> {
+  try {
+    const res = await fetch(companionUrl(base), { cache: "no-store", headers: { "X-OfferForge": "1" }, signal: AbortSignal.timeout(3000) });
+    return res.ok ? await res.json() as CompanionLLM : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveCompanionLLM(base: string, llm: LLMSettings): Promise<boolean> {
+  const { preset, baseUrl, model } = llm;
+  const apiKey = llm.rememberKey ? llm.apiKey : "";
+  try {
+    const res = await fetch(companionUrl(base), {
+      method: "POST", cache: "no-store", headers: { "X-OfferForge": "1", "Content-Type": "application/json" },
+      body: JSON.stringify({ preset, baseUrl, model, apiKey }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+/** 伴侣里有 Key 就以伴侣为准；返回合并后的设置，没有变化时返回 null。 */
+export function mergeCompanionLLM(settings: DeviceSettings, saved: CompanionLLM | null): DeviceSettings | null {
+  if (!saved?.apiKey) return null;
+  const llm = { ...settings.llm, ...saved, rememberKey: true };
+  return JSON.stringify(llm) === JSON.stringify(settings.llm) ? null : { ...settings, llm };
+}
