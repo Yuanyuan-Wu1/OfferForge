@@ -18,6 +18,10 @@ interface Session {
   idx: number;
   results: CardResult[];
   startedAt: string;
+  /** 练习模式：题目取自浏览题库（含仅读文件），作答不写复习记录、不改题目状态 */
+  practice?: boolean;
+  /** 练习模式下牌组涉及的题库文件，刷新后按需重新加载 */
+  paths?: string[];
 }
 
 const SESSION_KEY = "offerforge.cardSession";
@@ -198,10 +202,15 @@ let companionAsrReady: boolean | null = null;
 
 export function mountCards(root: HTMLElement, ctx: AppContext, route: Route): ModuleInstance {
   const lib = () => ctx.state.reviewLib;
+  /** 当前会话的取题来源：练习模式用浏览题库，正式复习只用复习题库 */
+  const sessionLib = () => session?.practice ? ctx.state.browseLib : ctx.state.reviewLib;
+  const requestedBanks = new Set<string>();
+  const settledBanks = new Set<string>();
   let recorder: Recorder | null = null;
   let recording = false;
   let pausedView = false;
-  let customDeck: { ids: string[]; label: string } | null = null;
+  let customDeck: { ids: string[]; label: string; practice: boolean } | null = null;
+  const practiceTag = `<span class="practice-tag" title="作答、判分照常，但不写复习记录、不改题目状态">练习 · 不计入复习</span>`;
 
   function selectWorkspaceSession() {
     const scope = ctx.storageScope();
@@ -212,13 +221,29 @@ export function mountCards(root: HTMLElement, ctx: AppContext, route: Route): Mo
   }
   selectWorkspaceSession();
 
-  const current = (): Question | undefined => session && session.idx < session.ids.length ? lib().byId.get(session.ids[session.idx]) : undefined;
+  const current = (): Question | undefined => session && session.idx < session.ids.length ? sessionLib().byId.get(session.ids[session.idx]) : undefined;
+
+  /** 练习牌组所在的题库文件是否都已载入（仅读文件是按需加载的） */
+  function practiceBanksReady(): boolean {
+    if (!session?.practice) return true;
+    // 已尝试过（含加载失败、文件已删除）的不再等待，交给 dropMissing 剔除
+    const missing = (session.paths ?? []).filter(path => ctx.state.docCache.get(path)?.kind !== "card-bank" && !settledBanks.has(path));
+    for (const path of missing) {
+      if (requestedBanks.has(path)) continue;
+      requestedBanks.add(path);
+      void ctx.openLibraryFile(path).catch(() => undefined).finally(() => {
+        settledBanks.add(path);
+        if (!current()) renderAll();
+      });
+    }
+    return !missing.length;
+  }
 
   function dropMissing() {
-    if (!session || ctx.state.loading) return;
+    if (!session || ctx.state.loading || !practiceBanksReady()) return;
     const before = session.ids.length;
     const done = session.ids.slice(0, session.idx);
-    const rest = session.ids.slice(session.idx).filter(id => lib().byId.get(id)?.points.length);
+    const rest = session.ids.slice(session.idx).filter(id => sessionLib().byId.get(id)?.points.length);
     session.ids = [...done, ...rest];
     if (session.ids.length !== before) saveSession(session);
   }
@@ -229,13 +254,18 @@ export function mountCards(root: HTMLElement, ctx: AppContext, route: Route): Mo
     return [...deck.due, ...fresh].map(q => q.id);
   }
 
-  async function start(kind: Session["kind"], label: string, ids: string[]) {
-    if (!ids.length) { ctx.toast("这组没有可复习的题", "warn"); return; }
+  async function start(kind: Session["kind"], label: string, ids: string[], practice = false) {
+    if (!ids.length) { ctx.toast(practice ? "这组没有带得分点的题" : "这组没有可复习的题", "warn"); return; }
     if (session && session.idx > 0 && session.idx < session.ids.length) {
       const ok = await confirmDialog(`当前还有一组未完成的复习（${session.label} ${session.idx}/${session.ids.length}），要放弃并开始新的一组吗？`, "开始新的一组");
       if (!ok) return;
     }
     session = { kind, label, ids, idx: 0, results: [], startedAt: new Date().toISOString() };
+    if (practice) {
+      const source = ctx.state.browseLib.byId;
+      session.practice = true;
+      session.paths = [...new Set(ids.flatMap(id => source.get(id)?.sourcePath ?? []))];
+    }
     pausedView = false;
     saveSession(session);
     resetCard(ids[0]);
@@ -255,11 +285,11 @@ export function mountCards(root: HTMLElement, ctx: AppContext, route: Route): Mo
     const weekday = ["日", "一", "二", "三", "四", "五", "六"];
     return `<div class="cards-home">
       ${paused ? `<section class="card resume-card">
-        <div><h3>继续上次的复习</h3><p class="muted">${esc(paused.label)} · 已完成 ${paused.idx}/${paused.ids.length}</p></div>
+        <div><h3>继续上次的${paused.practice ? "练习" : "复习"}</h3><p class="muted">${paused.practice ? `${practiceTag} ` : ""}${esc(paused.label)} · 已完成 ${paused.idx}/${paused.ids.length}</p></div>
         <div class="row-actions"><button class="btn primary" data-resume>继续</button><button class="btn ghost" data-discard>放弃</button></div>
       </section>` : ""}
       ${customDeck ? `<section class="card deck-card custom">
-        <div class="deck-icon">🎯</div><div class="deck-main"><h3>${esc(customDeck.label)}</h3><p class="muted">${customDeck.ids.length} 道题</p></div>
+        <div class="deck-icon">🎯</div><div class="deck-main"><h3>${esc(customDeck.label)}</h3><p class="muted">${customDeck.ids.length} 道题${customDeck.practice ? ` · ${practiceTag}` : ""}</p></div>
         <button class="btn primary" data-start="custom">开始</button></section>` : ""}
       <div class="deck-grid">
         <section class="card deck-card">
@@ -297,7 +327,7 @@ export function mountCards(root: HTMLElement, ctx: AppContext, route: Route): Mo
     const pct = Math.round((session.idx / Math.max(1, n)) * 100);
     return `<div class="card-progress">
       <button class="btn ghost sm" data-pause>${ICONS.back}<span>暂停</span></button>
-      <div class="cp-main"><div class="cp-label"><b>${esc(session.label)}</b><span class="muted">${Math.min(session.idx + 1, n)} / ${n}</span></div>
+      <div class="cp-main"><div class="cp-label"><b>${esc(session.label)}</b>${session.practice ? practiceTag : ""}<span class="muted">${Math.min(session.idx + 1, n)} / ${n}</span></div>
         <div class="cp-bar"><i style="width:${pct}%"></i></div></div>
       ${session.results.length ? `<button class="btn ghost sm" data-undo title="撤销上一题">↶ 撤销</button>` : ""}
     </div>`;
@@ -328,7 +358,6 @@ export function mountCards(root: HTMLElement, ctx: AppContext, route: Route): Mo
     const g = card.grade;
     const hits = card.marks.filter(m => m === "hit").length;
     const n = q.points.length;
-    const to = nextStatus(q.status, hits, n);
     const markBtn = (i: number, m: ReviewMark, label: string) =>
       `<button class="mark mark-${m} ${card.marks[i] === m ? "on" : ""}" data-mark="${i}:${m}" aria-pressed="${card.marks[i] === m}">${label}</button>`;
     return `<article class="flashcard back">
@@ -349,7 +378,7 @@ export function mountCards(root: HTMLElement, ctx: AppContext, route: Route): Mo
       <details class="full-answer" ${card.showAnswer ? "open" : ""}><summary>完整答案</summary><div class="md">${renderMd(q.answer || "（暂无答案）",
         ctx.libraryLinkResolver(q.sourcePath ?? ctx.state.workspace.paths.knowledge))}</div></details>
       <div class="fc-submit">
-        <span class="score-preview">得分 <b>${hits}/${n}</b> → ${statusBadge(to)}</span>
+        <span class="score-preview">${scorePreview(q, hits)}</span>
         <div class="fc-actions">
           <button class="btn ghost" data-skip>跳过</button>
           <button class="btn" data-allhit>全中</button>
@@ -359,14 +388,24 @@ export function mountCards(root: HTMLElement, ctx: AppContext, route: Route): Mo
     </article>`;
   }
 
+  function scorePreview(q: Question, hits: number): string {
+    const n = q.points.length;
+    return session?.practice ? `得分 <b>${hits}/${n}</b> · 练习不改状态`
+      : `得分 <b>${hits}/${n}</b> → ${statusBadge(nextStatus(q.status, hits, n))}`;
+  }
+
   function doneHTML(): string {
     if (!session) return "";
-    const graded = session.results.filter(r => r.op);
+    const graded = session.results.filter(r => !r.skipped);
     const full = graded.filter(r => r.score === r.total).length;
+    const points = graded.reduce((sum, r) => sum + (r.score ?? 0), 0);
+    const total = graded.reduce((sum, r) => sum + (r.total ?? 0), 0);
+    const note = session.practice ? `练习模式：未写入复习记录${total ? ` · 本组得分点 ${points}/${total}` : ""}`
+      : ctx.state.pendingOps.length ? `${ctx.state.pendingOps.length} 条记录正在同步…` : "复习记录已写入题库";
     return `<div class="cards-done card">
       <div class="big-emoji">🎉</div><h2>本组完成</h2>
-      <p class="muted">${esc(session.label)} · 复习 ${graded.length} 题 · 全中 ${full} · 跳过 ${session.results.length - graded.length}</p>
-      <p class="muted small">${ctx.state.pendingOps.length ? `${ctx.state.pendingOps.length} 条记录正在同步…` : "复习记录已写入题库"}</p>
+      <p class="muted">${esc(session.label)} · ${session.practice ? "练习" : "复习"} ${graded.length} 题 · 全中 ${full} · 跳过 ${session.results.length - graded.length}</p>
+      <p class="muted small">${note}</p>
       <div class="row-actions center">
         ${session.results.length ? `<button class="btn ghost" data-undo>↶ 撤销最后一题</button>` : ""}
         <button class="btn primary" data-finish>完成</button></div>
@@ -387,7 +426,8 @@ export function mountCards(root: HTMLElement, ctx: AppContext, route: Route): Mo
       return;
     }
     if (!q) {
-      root.innerHTML = `<div class="mod-head"><h1 class="mod-title">卡片复习</h1></div>${ctx.state.loading ? `<div class="skeleton-card"></div>` : homeHTML()}`;
+      const waiting = ctx.state.loading || !practiceBanksReady();
+      root.innerHTML = `<div class="mod-head"><h1 class="mod-title">卡片复习</h1></div>${waiting ? `<div class="skeleton-card"></div>` : homeHTML()}`;
       return;
     }
     if (card.qid !== q.id) resetCard(q.id);
@@ -444,6 +484,14 @@ export function mountCards(root: HTMLElement, ctx: AppContext, route: Route): Mo
     const n = q.points.length;
     const marks: ReviewMark[] = allHit ? q.points.map(() => "hit") : q.points.map((_, i) => card.marks[i] ?? "miss");
     const score = marks.filter(m => m === "hit").length;
+    if (session.practice) {
+      session.results.push({ qid: q.id, score, total: n });
+      session.idx++;
+      saveSession(session);
+      resetCard(session.ids[session.idx] ?? "");
+      renderAll();
+      return;
+    }
     const to = nextStatus(q.status, score, n);
     const today = todayStr();
     const op: ReviewOp = {
@@ -553,7 +601,7 @@ export function mountCards(root: HTMLElement, ctx: AppContext, route: Route): Mo
       const kind = x.dataset.start;
       if (kind === "today") void start("today", "今日牌组", todayIds());
       else if (kind === "first") void start("first", "⏳ 新题首刷", buildFirstPassDeck(lib().questions).map(q => q.id));
-      else if (kind === "custom" && customDeck) void start("custom", customDeck.label, customDeck.ids);
+      else if (kind === "custom" && customDeck) void start("custom", customDeck.label, customDeck.ids, customDeck.practice);
       return;
     }
     if ((x = el("[data-limit]"))) {
@@ -579,7 +627,7 @@ export function mountCards(root: HTMLElement, ctx: AppContext, route: Route): Mo
         row?.setAttribute("class", `mark-row m-${m}`);
         const hits = card.marks.filter(v => v === "hit").length;
         const preview = root.querySelector(".score-preview");
-        if (preview) preview.innerHTML = `得分 <b>${hits}/${q.points.length}</b> → ${statusBadge(nextStatus(q.status, hits, q.points.length))}`;
+        if (preview) preview.innerHTML = scorePreview(q, hits);
       }
       return;
     }
@@ -618,14 +666,18 @@ export function mountCards(root: HTMLElement, ctx: AppContext, route: Route): Mo
     const deck = r.params.get("deck");
     const ids = (r.params.get("ids") || "").split(",").map(s => s.trim()).filter(Boolean);
     const auto = r.params.get("autostart") === "1";
-    if (ids.length) customDeck = { ids, label: r.params.get("label") || "自定义分组" };
+    const practice = r.params.get("practice") === "1";
+    if (ids.length) customDeck = { ids, label: r.params.get("label") || (practice ? "练习分组" : "自定义分组"), practice };
     if (deck || ids.length) history.replaceState(null, "", "#/cards");
     renderAll();
     if (!auto) return;
     const go = () => {
       if (deck === "today") void start("today", "今日牌组", todayIds());
       else if (deck === "first") void start("first", "⏳ 新题首刷", buildFirstPassDeck(lib().questions).map(q => q.id));
-      else if (customDeck) void start("custom", customDeck.label, customDeck.ids.filter(id => lib().byId.get(id)?.points.length));
+      else if (customDeck) {
+        const source = customDeck.practice ? ctx.state.browseLib : lib();
+        void start("custom", customDeck.label, customDeck.ids.filter(id => source.byId.get(id)?.points.length), customDeck.practice);
+      }
     };
     if (ctx.state.loading && !lib().questions.length) {
       const off = ctx.subscribe(reason => { if (reason === "all" && !ctx.state.loading) { off(); go(); } });

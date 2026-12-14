@@ -272,7 +272,8 @@ export function mountQuestions(root: HTMLElement, ctx: AppContext, route: Route)
         ${s.isNew ? `<span class="badge">新题</span>` : `<span class="badge" title="上次 ${esc(s.last)}">档位 ${s.level} · 下次 ${esc(s.due)}</span>`}
       </div>
       <div class="row-actions">
-        ${lib().byId.has(q.id) ? `<button class="btn primary" data-drill="${esc(q.id)}" ${q.points.length ? "" : "disabled"}>${ICONS.cards}<span>单题练习</span></button>` : ""}
+        ${lib().byId.has(q.id) ? `<button class="btn primary" data-drill="${esc(q.id)}" ${q.points.length ? "" : "disabled"}>${ICONS.cards}<span>单题练习</span></button>`
+          : q.points.length ? `<button class="btn primary" data-practice="${esc(q.id)}" title="不写复习记录、不改题目状态">${ICONS.cards}<span>练习（不计入复习）</span></button>` : ""}
         <button class="btn" data-toggle-recite>${ui.recite ? "退出背诵模式" : "背诵模式"}</button>
         <button class="btn ghost" data-copy-id="${esc(q.sourceId ?? q.id)}">${ICONS.copy}<span>复制题号</span></button>
       </div>
@@ -328,10 +329,14 @@ export function mountQuestions(root: HTMLElement, ctx: AppContext, route: Route)
   }
 
   const drillable = (q: Question) => q.points.length > 0 && lib().byId.has(q.id);
+  const practicable = (q: Question) => q.points.length > 0;
 
   function listCount(items: Question[]): string {
     return `${items.length} 道题${ui.path.length ? ` · ${esc(pathKey(ui.path))}` : ""}
-      ${items.some(drillable) ? `<button class="link-btn" data-drill-list>把当前列表做成卡片 →</button>` : ""}`;
+      <span class="list-deck-actions">
+        ${items.some(drillable) ? `<button class="link-btn" data-drill-list>把当前列表做成卡片 →</button>` : ""}
+        ${items.some(practicable) ? `<button class="link-btn" data-practice-list title="作答、判分照常，但不写复习记录、不改题目状态">练习模式（不计入复习）→</button>` : ""}
+      </span>`;
   }
 
   function renderBrowse() {
@@ -690,6 +695,12 @@ export function mountQuestions(root: HTMLElement, ctx: AppContext, route: Route)
     if (el("[data-more]")) { ui.limit += 200; refreshBrowseList(); return; }
     if ((x = el(".recite-blur"))) { x.classList.toggle("revealed"); return; }
     if ((x = el("[data-drill]"))) { ctx.navigate("cards", "", { ids: x.dataset.drill!, label: "单题练习", autostart: "1" }); return; }
+    if ((x = el("[data-practice]"))) { ctx.navigate("cards", "", { ids: x.dataset.practice!, label: "单题练习", autostart: "1", practice: "1" }); return; }
+    if (el("[data-practice-list]")) {
+      const ids = filtered().filter(practicable).map(q => q.id);
+      ctx.navigate("cards", "", { ids: ids.join(","), label: ui.path.length ? ui.path[ui.path.length - 1] : "当前列表", autostart: "1", practice: "1" });
+      return;
+    }
     if (el("[data-drill-list]")) {
       const ids = filtered().filter(drillable).map(q => q.id);
       ctx.navigate("cards", "", { ids: ids.join(","), label: ui.path.length ? ui.path[ui.path.length - 1] : "当前列表", autostart: "1" });
