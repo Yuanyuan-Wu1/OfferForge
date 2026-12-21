@@ -26,6 +26,8 @@
 [Tour](#-feature-tour) ·
 [Mobile](#-on-your-phone) ·
 [Quick start](#-quick-start) ·
+[Add content](#-add-questions-and-notes) ·
+[Troubleshooting](#-troubleshooting) ·
 [Your data](#-where-your-data-lives) ·
 [Development](#-development) ·
 [License](#-license)
@@ -111,7 +113,7 @@ The full [DiaryLens](https://github.com/zaughterCoding/DiaryLens) module is buil
 
 "Insert today's study summary" writes the day's review count, perfect answers and first-pass count into your journal. Entries merge by date, so what you write on your phone and on your desktop never overwrite each other.
 
-### Settings: five themes, three storage modes
+### Settings: six themes, three storage modes
 
 <details>
 <summary><b>Light theme preview</b></summary>
@@ -119,7 +121,7 @@ The full [DiaryLens](https://github.com/zaughterCoding/DiaryLens) module is buil
 <img src="docs/screenshots/library-light.webp" alt="Library view in the light theme" width="100%">
 </details>
 
-- **Themes**: dark, navy, light, outlined light and outlined dark, or follow the system. Font size scales globally.
+- **Themes**: dark, navy, light, outlined light, outlined dark and neon street, or follow the system. Font size scales globally.
 - **Storage**: demo data (works out of the box), a private GitHub repo (recommended, works on phone and desktop) or the local companion (reads and writes a library folder on your computer).
 - **Models**: pick a preset or enter any OpenAI-compatible endpoint, and test the connection in one click.
 
@@ -152,32 +154,76 @@ After the four steps below, both sides see the same library, review history and 
 
 OfferForge is a static site and can be deployed for free. With Cloudflare Pages:
 
-1. Fork this repository.
-2. Cloudflare Dashboard → **Workers & Pages** → **Create** → **Pages** → connect your fork.
-3. Set the build command to `npm run build` and the output directory to `dist`, then deploy.
+1. [Fork this repository](https://github.com/zaughterCoding/OfferForge/fork) to your GitHub account.
+2. Open the [Cloudflare Dashboard](https://dash.cloudflare.com/) → **Workers & Pages** → **Create application**, choose to continue with **Pages** at the bottom of the page (**Get started** or **Continue to Pages**) → **Import an existing Git repository**.
+3. Select and authorize GitHub, pick your `OfferForge` fork → **Begin setup**.
+4. Fill in the fields below, keep the other defaults and click **Save and Deploy**:
 
-You get an address like `https://<project>.pages.dev`. The first visit opens **demo mode**, so you can try the library, cards, import, projects and journal right away.
+   | Field | Value |
+   |---|---|
+   | Framework preset | `None` |
+   | Build command | `npm run build` |
+   | Build output directory | `dist` |
 
-### Step 2: create your private data repo
+You get an address like `https://<project>.pages.dev`. If it opens with a banner saying 正在体验演示数据 (demo data), the deployment works, and you can try every feature with sample data.
 
-1. Create a **private** repository on GitHub (for example `myNotes`); no need to add a README.
-2. Create a **fine-grained personal access token** limited to that repository with only **Contents: Read and write**.
-3. In the web app open **设置 (Settings) → 存储与同步 (Storage & sync)**, choose **GitHub 私有仓库 (private GitHub repo)** and enter `owner/repo`, the branch (`main`) and the token.
-   - Empty repo: click **一键初始化空私有仓库** to create the standard layout (see [Where your data lives](#-where-your-data-lives)).
-   - Existing library: click **测试连接** (test connection); common paths such as `questions/knowledge.md` are detected automatically.
-4. (Optional) Under **设置 → 模型配置 (Model)** enter a DeepSeek or other API key to unlock grading, import, project analysis and journal analysis.
+### Step 2: create and connect your private data repo
+
+This repo holds your questions, notes and journal. It is separate from the OfferForge code. The app's interface is in Chinese, so the labels below are given with translations.
+
+**2.1 Create the repo**: open [github.com/new](https://github.com/new), name it `myNotes` (or anything else), choose **Private**, leave the README unchecked and click **Create repository**.
+
+**2.2 Create an access token**: open [this prefilled link](<https://github.com/settings/personal-access-tokens/new?name=OfferForge&description=OfferForge+notes+sync&contents=write&expires_in=366>) (name, 366-day expiry and Contents write permission are already set), then:
+
+1. Under **Repository access** choose **Only select repositories** and pick `myNotes`.
+2. Check that **Permissions** lists **Contents: Read and write**.
+3. Click **Generate token** and copy the `github_pat_…` value right away; it is not shown again. You need it once more on your phone in step 3, so a password manager is a good place for it.
+
+> [!IMPORTANT]
+> Tokens expire, and GitHub defaults to 30 days when you create one by hand. After that, syncing fails with `GitHub 401`. Generate a new token and enter it in the settings; your data is not affected.
+
+**2.3 Connect the web app**: open the address from step 1 → **设置 (Settings)** at the bottom left → **存储与同步 (Storage & sync)**, and follow the numbers:
+
+<img src="docs/screenshots/setup/connect-github.webp" alt="Storage settings with the seven steps for connecting a private GitHub repo" width="100%">
+
+1. Choose **GitHub 私有仓库** (private GitHub repo).
+2. Enter `your-name/myNotes`, and `main` as the branch.
+3. Paste the token.
+4. **Tick 在本机记住令牌 (remember the token on this device).** It is off by default, and without it you must enter the token again after closing the browser or app. Leave it off on shared computers.
+5. Click **测试连接** (test connection). An empty repo reports that it can be initialized.
+6. Click **一键初始化空私有仓库** (initialize) and confirm. This creates 6 files (see [Where your data lives](#-where-your-data-lives)). Skip this if the repo already has a library; common paths are detected.
+7. Click **保存并连接** (save and connect). The badge at the top left changes from 演示模式 (demo) to **GitHub**.
+
+**2.4 Set up a model (optional)**: grading, import, project analysis and journal analysis need a model API key, for example from the [DeepSeek platform](https://platform.deepseek.com/api_keys). Without one you can still review cards and grade yourself.
+
+<img src="docs/screenshots/setup/model.webp" alt="Model settings: preset, API key, test and save" width="100%">
+
+1. Pick a preset. For any other OpenAI-compatible endpoint choose 自定义 (custom) and enter its base URL and model name.
+2. Enter the API key.
+3. Click **测试模型连接** (test).
+4. Click **保存模型配置** (save).
 
 ### Step 3: install on your phone
 
-1. Open the address from step 1 in your phone's browser and enter the same repo, token and model key as in step 2.
-2. On iPhone, use Safari → **Share → Add to Home Screen**; on Android, use Chrome → **Add to Home screen** or **Install app**.
+1. Open the address from step 1 in your phone's browser.
+2. Install it as an app:
+   - **iPhone**: use Safari, then **Share → Add to Home Screen**.
+   - **Android**: use Chrome, then the menu → **Add to Home screen** or **Install app**.
+3. **Open it from the home-screen icon**, go to **设置 (Settings)** in the bottom bar, enter the same repo and token as in 2.3, **tick 在本机记住令牌**, and click **保存并连接** (no need to initialize again). For AI grading, enter the model key here too.
+
+<img src="docs/screenshots/setup/phone.webp" alt="Phone: entering the repo and token, the synced library, and a first-pass card" width="100%">
+
+<sub>Left to right: enter the repo and token → the same library after syncing → start practicing under 卡片 (Cards).</sub>
 
 > [!TIP]
-> The token and API key are stored only in this browser's local storage and are never uploaded to any server, so **enter them once on every device and browser**.
+> The token and API key stay in the current browser and are not synced through the repo, so **enter them once on every device and browser**. On iPhone the home-screen app and Safari keep separate data, so add the app first and fill in the settings there.
 
 ### Step 4: desktop companion
 
-On top of the web app, the companion adds direct reads and writes to your local Markdown (edit with any editor or Claude Code and the page refreshes), debounced automatic `git commit` / `git push`, automatic merging of journal and activity-log conflicts, and Alibaba Cloud Bailian streaming speech recognition.
+> [!NOTE]
+> Finish the initialization in step 2 before cloning the data repo. Otherwise the clone is empty and the companion warns that `knowledge.md` is missing.
+
+On top of the web app, the companion adds direct reads and writes to your local Markdown (edit with any editor or Claude Code, then click the sync button at the top right of the page), debounced automatic `git commit` / `git push`, automatic merging of journal and activity-log conflicts, and Alibaba Cloud Bailian streaming speech recognition.
 
 ```powershell
 # 1. Download and build OfferForge
@@ -201,7 +247,7 @@ python server.py --open
 
 Make sure `git push` inside `notes` works without typing a password (Git Credential Manager, bundled with Git for Windows, or an SSH key), otherwise automatic pushes will fail.
 
-The browser opens in local-companion mode automatically; no GitHub token is needed there. The model settings (including the API key) are written to `secrets.json` in this folder (git-ignored) and restored on startup, so changing the port or browser does not lose them.
+On success the terminal prints `OfferForge 已启动：http://127.0.0.1:8790/`, the browser opens, and the badge at the top left reads **本地伴侣** (local companion). The storage mode is detected automatically; no GitHub token is needed there. Press <kbd>Ctrl</kbd>+<kbd>C</kbd> in the terminal to stop it. The model settings (including the API key) are written to `secrets.json` in this folder (git-ignored) and restored on startup, so changing the port or browser does not lose them.
 
 On Windows you can create shortcuts (one in the project folder and one in the Start menu, plus a "停止 OfferForge" stop shortcut). They launch without a console window and open an Edge app window (or your default browser without Edge), which shares one taskbar button with the pinned shortcut:
 
@@ -210,11 +256,28 @@ powershell -ExecutionPolicy Bypass -File tools\make_shortcuts.ps1
 ```
 
 <details>
+<summary><b>Updating OfferForge later</b></summary>
+
+- **Web app and phone**: on your fork's GitHub page click **Sync fork** → **Update branch**. Cloudflare redeploys automatically.
+- **Computer**: once the fork is updated, run this in the `OfferForge` folder:
+
+```powershell
+git pull
+npm install
+npm run build
+```
+
+Then restart the companion. Your `notes/`, `config.json` and `secrets.json` are not affected.
+
+</details>
+
+<details>
 <summary><b>How the two sides stay in sync</b></summary>
 
 - **Changes on the computer**: reviews and imports in the web page, or direct `.md` edits in an editor, are committed and pushed to the private repo after a few seconds of debounce, with a final push on exit.
 - **Changes on the phone**: reviews are written straight to the private repo through the GitHub API.
 - **The computer picks up phone changes**: the companion pulls on start and checks the remote every 5 minutes while running (`sync.remotePollSeconds`).
+- **Seeing the latest content**: it loads when the app opens; on a page that is already open, click the sync button at the top right.
 - Reviews only merge the `- 复习：` and `- 状态：` lines of the target question, the journal merges by date and the activity log by event, so using both at once does not overwrite anything.
 - With `sync.checkAppUpdate` on, launching from the shortcut also checks OfferForge itself for new commits and fast-forwards when you have no local changes.
 
@@ -241,6 +304,147 @@ If the remote repo already exists, use `-RemoteUrl https://github.com/<your-name
 - **No web deployment**: step 4 alone gives you the full desktop experience; the phone needs a reachable deployment.
 
 </details>
+
+## 📝 Add questions and notes
+
+A new library is empty. There are three ways to fill it, and you can mix them:
+
+| You have | Use | Needs a model key |
+|---|---|---|
+| An interview write-up | [Option 1: import in the app](#option-1-import-in-the-app) | Yes |
+| A long write-up to work through in conversation | [Option 2: let Claude Code or a similar tool do it](#option-2-let-claude-code-or-a-similar-tool-do-it) | No |
+| Your own questions or notes | [Option 3: add Markdown files](#option-3-add-markdown-files) | No |
+
+### Option 1: import in the app
+
+Open **导入 (Import)** → **Track B · 应用内导入**:
+
+<img src="docs/screenshots/setup/import-1-paste.webp" alt="Import, part one: title, pasted write-up and the split button" width="100%">
+
+1. Enter a title for the write-up.
+2. Paste the text. One question per line works best.
+3. Click **DeepSeek 拆题去重** (split and deduplicate); it uses the model from your settings.
+
+A review drawer opens when it is done:
+
+<img src="docs/screenshots/setup/import-2-review.webp" alt="Import, part two: select new questions, edit title and section, then save" width="100%">
+
+4. Untick questions you do not want.
+5. Edit the question title.
+6. Set the section (for example `1.4 Redis`) and, if useful, a follow-up chain.
+7. Click **生成答案并写入题库** (generate answers and save).
+
+The new questions are now under **卡片 (Cards) → 新题首刷 (first pass)**. To revert a mistaken import, click **撤销本次导入** (undo) on the import page. This restores the library to its state before the import, including any reviews made since, so undo early.
+
+### Option 2: let Claude Code or a similar tool do it
+
+1. Open **导入** → **Track A · Claude 伴学** and click **复制伴学规范与项目画像** (copy the spec and project profiles).
+2. Open your data repo in an AI tool that can edit files, such as Claude Code. On the computer this is the `notes/` folder.
+3. Send it the spec together with the write-up and have it update the library.
+4. Back in OfferForge, click the sync button at the top right.
+
+### Option 3: add Markdown files
+
+Everything goes into the `questions/` folder of your data repo, which is the 知识库目录 (library folder) in the app. Files outside it are not shown.
+
+**Getting files in**
+
+- **Computer**: copy `.md` files into `notes/questions/`; subfolders are fine. The companion commits and pushes them.
+- **Phone, or without the companion**: open your `myNotes` repo on GitHub → `questions` → **Add file** → **Upload files** → drop the files → **Commit changes**.
+
+Then click the sync button in the app. Only UTF-8 `.md` files are recognized; convert Word and PDF files to Markdown first. Images inside notes are not displayed at the moment.
+
+**Plain notes**: any Markdown works. You can read and search it, but it does not become cards.
+
+**Questions you can practice**: add them to `questions/knowledge.md` in this format. Copy this one and edit it; the field labels must stay in Chinese:
+
+```markdown
+## 1. 后端
+
+### 1.4 Redis
+
+<a id="真题-Redis-01"></a>
+##### 真题-Redis-01 Redis 的 RDB 和 AOF 怎么选？
+- 来源：2026-12-20 自己整理（出现 1 次）
+- 状态：⏳
+- 得分点（3）：RDB 是定时快照，恢复快｜AOF 追加写命令，丢失少｜生产环境通常两者同开
+- 答案：RDB 按时间点生成快照，文件小、恢复快，但会丢失最后一次快照之后的数据。
+  AOF 记录每条写命令，默认每秒刷盘，最多丢约 1 秒数据，但文件更大、恢复更慢。
+```
+
+- The question ID must be unique, and the same in `<a id>` and the level-5 heading.
+- Separate scoring points (得分点) with the full-width bar `｜`. Questions without scoring points cannot become cards.
+- The answer (答案) must be the last field; everything after it counts as the answer.
+- Status (状态) `⏳` puts the question into the first-pass deck.
+
+All fields are listed under [Library Markdown format](#-where-your-data-lives). You can split a large library into several files. New files start as read-only and need to be switched:
+
+<img src="docs/screenshots/setup/library.webp" alt="Library page with the review and read-only labels and a newly added question" width="100%">
+
+1. **🃏 复习** (review): questions inside enter cards and scheduling.
+2. **📖 仅读** (read-only): reading and search only. Click the label to switch; a folder's setting applies to the files inside.
+3. The question you just added. Open it to see its scoring points and answer.
+
+### Add project documents
+
+The **项目 (Projects)** page stays empty until you register a project:
+
+1. Create `projects/my-project/` in your data repo with `outline.md`, `walkthrough.md` and `exams.md`. Split each file into chapters with level-2 headings such as `## 1. 核心链路`; the number matches the `key` below.
+2. Edit `workspace.json` in the repo root and replace `"projects": []` with:
+
+```json
+"projects": [{
+  "id": "my-project",
+  "name": "我的项目",
+  "subtitle": "一句话简介",
+  "root": "projects/my-project",
+  "layout": "chapters",
+  "chapters": [{ "key": "1", "title": "核心链路" }],
+  "layers": [
+    { "label": "链路大纲", "file": "outline.md", "kind": "outline" },
+    { "label": "实现走读", "file": "walkthrough.md" },
+    { "label": "考核", "file": "exams.md", "kind": "exam" }
+  ]
+}]
+```
+
+3. Click the sync button and open the **项目** page:
+
+<img src="docs/screenshots/setup/project.webp" alt="Projects page: chapters on the left, outline, walkthrough and exam tabs on the right" width="100%">
+
+What goes into each file:
+
+```markdown
+<!-- outline.md: keywords after → are hidden in recitation mode -->
+## 1. 核心链路
+- 下单 → 校验库存并预留
+
+<!-- walkthrough.md: plain Markdown -->
+## 1. 核心链路
+在同一个事务里写订单和预留记录。
+
+<!-- exams.md: an ID starting with L, then a status (✅ ⚠️ ❗ ⏳) and date on the next line -->
+## 1. 核心链路
+### L1.1 如何避免超卖
+✅ 讲通 · 2026-12-20
+
+用带剩余量检查的单条 UPDATE。
+```
+
+To let the AI take your project into account during import and grading, also add a profile under **设置 → 项目画像 (Project profiles)**; the page explains both ways to create one.
+
+## ❓ Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| The phone is disconnected every time you open the app | 在本机记住令牌 is not ticked. Tick it, enter the token again and click 保存并连接 |
+| `GitHub 401` | The token expired or was copied incompletely; generate a new one |
+| `GitHub 403` or `404` | The repo name is wrong, or the token does not cover this repo or lacks Contents write permission |
+| A file you added does not show up | Check that it is a `.md` file inside `questions/`, then click the sync button |
+| A question is visible but not in the cards | Check that its file is set to 🃏 复习, that it has scoring points, and that its status is `⏳` or it has been reviewed |
+| The phone does not show changes made on the computer | Pushing takes a few seconds; then tap the sync button. If it is still missing, run `git push` in `notes` and read the error |
+| `127.0.0.1:8790` says the frontend is not built | Run `npm install` and `npm run build` in the `OfferForge` folder |
+| The port is already in use on start | It may be running already, so just open the page; otherwise change `port` in `config.json` |
 
 ## 🗃️ Where your data lives
 
@@ -314,7 +518,7 @@ src/
 ├── core/        # UI-free engine: Markdown parser, SRS scheduling, review merge, storage adapters, LLM client
 ├── modules/     # library / cards / import / projects / DiaryLens / settings
 ├── shell/       # top bar, side rail, mobile tab bar, dialogs
-└── styles/      # design tokens and five themes
+└── styles/      # design tokens and six themes
 server.py        # optional local companion (Python stdlib)
 git_sync.py      # automatic pull / push and JSON conflict merge
 launcher.pyw     # windowless launcher for Windows

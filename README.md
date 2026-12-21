@@ -26,6 +26,8 @@
 [功能导览](#-功能导览) ·
 [手机端](#-手机端) ·
 [快速开始](#-快速开始) ·
+[添加题目与笔记](#-添加题目与笔记) ·
+[常见问题](#-常见问题) ·
 [数据怎么存](#-数据怎么存) ·
 [本地开发](#-本地开发) ·
 [许可证](#-许可证)
@@ -108,7 +110,7 @@ OfferForge 把这些放进一个工作台：
 
 点击「插入今日学习摘要」，当天的复习题数、全中数和首刷数会自动写进日记。日记按日期合并同步，手机上写的和电脑上写的不会互相覆盖。
 
-### 设置：五套主题，三种存储模式
+### 设置：六套主题，三种存储模式
 
 <details>
 <summary><b>浅色主题预览</b></summary>
@@ -116,7 +118,7 @@ OfferForge 把这些放进一个工作台：
 <img src="docs/screenshots/library-light.webp" alt="浅色主题下的题库视图" width="100%">
 </details>
 
-- **主题**：深色、海军蓝、浅色、线框浅色、线框深色，以及跟随系统。字号可以整体缩放。
+- **主题**：深色、海军蓝、浅色、线框浅色、线框深色、街区霓虹，以及跟随系统。字号可以整体缩放。
 - **存储**：演示数据（开箱即用）、GitHub 私有仓库（推荐，手机电脑都能用）、本地伴侣（直接读写电脑上的知识库目录）。
 - **模型**：选择预设或填写任意 OpenAI 兼容接口，可以一键测试连接。
 
@@ -149,32 +151,76 @@ OfferForge 把这些放进一个工作台：
 
 OfferForge 是纯静态站点，可以免费部署。以 Cloudflare Pages 为例：
 
-1. Fork 本仓库。
-2. Cloudflare Dashboard → **Workers & Pages** → **Create** → **Pages** → 连接你 Fork 的仓库。
-3. Build command 填 `npm run build`，Build output directory 填 `dist`，然后部署。
+1. [Fork 本仓库](https://github.com/zaughterCoding/OfferForge/fork)到你的 GitHub 账号。
+2. 打开 [Cloudflare Dashboard](https://dash.cloudflare.com/) → **Workers & Pages** → **Create application**，在页面底部选择继续使用 **Pages**（**Get started** 或 **Continue to Pages**）→ **Import an existing Git repository**。
+3. 选择 GitHub 并授权，选中你 Fork 的 `OfferForge` → **Begin setup**。
+4. 按下表填写，其余保持默认，点击 **Save and Deploy**：
 
-部署完成后会得到一个 `https://<项目名>.pages.dev` 地址。第一次打开是**演示模式**，可以先体验题库、卡片、导入、项目和日记。
+   | 字段 | 填写 |
+   |---|---|
+   | Framework preset | `None` |
+   | Build command | `npm run build` |
+   | Build output directory | `dist` |
 
-### 第 2 步：创建私有数据仓库
+完成后会得到一个 `https://<项目名>.pages.dev` 地址。打开它，看到「正在体验演示数据」的横幅就说明部署成功，可以先用示例数据体验全部功能。
 
-1. 在 GitHub 新建一个**私有**仓库（例如 `myNotes`），不用勾选添加 README。
-2. 生成一个 **Fine-grained personal access token**：只授权给这个仓库，权限只开 **Contents: Read and write**。
-3. 在网页版打开 **设置 → 存储与同步**，选择 **GitHub 私有仓库**，填写 `owner/repo`、分支（`main`）和 Token。
-   - 空仓库：点击 **一键初始化空私有仓库**，自动生成标准目录（见[数据怎么存](#-数据怎么存)）。
-   - 已有题库：点击 **测试连接**，会自动识别 `questions/knowledge.md` 等常见路径。
-4. （可选）在 **设置 → 模型配置** 填写 DeepSeek 或其他模型的 API Key，解锁 AI 判分、面经导入、项目分析和日记分析。
+### 第 2 步：创建私有数据仓库并连接
+
+你的题库、笔记和日记都存在这个仓库里，与 OfferForge 的代码仓库是分开的。
+
+**2.1 新建仓库**：打开 [github.com/new](https://github.com/new)，仓库名填 `myNotes`（可自定），选择 **Private**，不要勾选 README，点击 **Create repository**。
+
+**2.2 生成访问令牌**：打开[这个预填好的链接](<https://github.com/settings/personal-access-tokens/new?name=OfferForge&description=OfferForge+notes+sync&contents=write&expires_in=366>)（名称、366 天有效期和 Contents 写权限已填好），然后：
+
+1. **Repository access** 选 **Only select repositories**，勾选刚建的 `myNotes`。
+2. 确认 **Permissions** 里有 **Contents: Read and write**。
+3. 点击 **Generate token**，立刻复制 `github_pat_…`，关闭页面后就看不到了。第 3 步手机上还要用一次，可以先存进密码管理器。
+
+> [!IMPORTANT]
+> 令牌会过期，自己手动创建时 GitHub 默认只给 30 天。过期后同步会报 `GitHub 401`，重新生成一个填进设置即可，数据不受影响。
+
+**2.3 在网页版里连接**：打开第 1 步的地址 → 左下角 **设置** → **存储与同步**，按图中编号操作：
+
+<img src="docs/screenshots/setup/connect-github.webp" alt="存储与同步设置，编号标出连接 GitHub 私有仓库的七个步骤" width="100%">
+
+1. 选择 **GitHub 私有仓库**。
+2. 填写仓库 `你的用户名/myNotes`，分支填 `main`。
+3. 粘贴访问令牌。
+4. **勾选「在本机记住令牌」**。默认不勾选，关掉浏览器或 App 后就要重新填写；公用电脑请不要勾选。
+5. 点击 **测试连接**，空仓库会显示「GitHub 仓库为空，可以初始化工作区」。
+6. 点击 **一键初始化空私有仓库** 并确认，会创建 6 个文件（见[数据怎么存](#-数据怎么存)）。仓库里已有题库时跳过这一步，常见路径会自动识别。
+7. 点击 **保存并连接**。左上角的「演示模式」变成 **GitHub**，就连接好了。
+
+**2.4 配置模型（可选）**：AI 判分、面经导入、项目分析和日记分析需要一个模型 API Key，例如在 [DeepSeek 开放平台](https://platform.deepseek.com/api_keys)创建。不配置也能刷卡，自己对照得分点打分。
+
+<img src="docs/screenshots/setup/model.webp" alt="模型配置，编号标出选择预设、填写 API Key、测试和保存" width="100%">
+
+1. 选择预设。用其他 OpenAI 兼容接口时选「自定义」，再填接口地址和模型名。
+2. 填写 API Key。
+3. 点击 **测试模型连接**。
+4. 点击 **保存模型配置**。
 
 ### 第 3 步：手机安装
 
-1. 用手机浏览器打开第 1 步的网页地址，按第 2 步填写同一个仓库、Token 和模型 Key。
-2. iPhone 用 Safari 选择「分享 → 添加到主屏幕」；Android 用 Chrome 选择「添加到主屏幕」或「安装应用」。
+1. 用手机浏览器打开第 1 步的网页地址。
+2. 安装成 App：
+   - **iPhone**：必须用 Safari，点「分享」→「添加到主屏幕」。
+   - **Android**：用 Chrome，点右上角菜单 →「添加到主屏幕」或「安装应用」。
+3. **从主屏幕图标打开**，进入底部的 **设置**，像 2.3 那样填写同一个仓库和令牌，**勾选「在本机记住令牌」**，直接点 **保存并连接**（不用再初始化）。需要 AI 判分的话，再填一次模型 Key。
+
+<img src="docs/screenshots/setup/phone.webp" alt="手机端：填写仓库与令牌、同步后的题库、开始首刷" width="100%">
+
+<sub>从左到右：填写仓库和令牌 → 同步后看到同一份题库 → 在「卡片」里开始刷题。</sub>
 
 > [!TIP]
-> Token 和 API Key 只保存在当前浏览器的本地存储中，不会上传到任何服务器，所以**每台设备、每个浏览器都需要填写一次**。
+> 令牌和 API Key 只保存在当前浏览器里，不会随仓库同步，所以**每台设备、每个浏览器都要填一次**。iPhone 上主屏幕 App 和 Safari 的数据是分开的，请先添加到主屏幕，再填写设置。
 
 ### 第 4 步：电脑端本地伴侣
 
-本地伴侣在第 1 步网页版的基础上额外提供：直接读写本地 Markdown（用编辑器或 Claude Code 改完，网页自动刷新）、改动后防抖自动 `git commit` / `git push`、日记和活动日志冲突自动合并，以及阿里云百炼流式语音识别。
+> [!NOTE]
+> 请先完成第 2 步的「一键初始化」再克隆数据仓库，否则克隆下来是空的，启动时会提示找不到 `knowledge.md`。
+
+本地伴侣在第 1 步网页版的基础上额外提供：直接读写本地 Markdown（用编辑器或 Claude Code 改完，点网页右上角的同步按钮即可看到）、改动后防抖自动 `git commit` / `git push`、日记和活动日志冲突自动合并，以及阿里云百炼流式语音识别。
 
 ```powershell
 # 1. 下载并构建 OfferForge
@@ -198,7 +244,7 @@ python server.py --open
 
 请确认在 `notes` 目录里执行 `git push` 不需要手动输入密码（Git for Windows 自带的 Git Credential Manager 或 SSH key 都可以），否则自动推送会失败。
 
-浏览器打开的是本地伴侣模式，存储方式会自动识别，不需要再填 GitHub Token。模型配置（含 API Key）会写进本目录的 `secrets.json`（不进 git），换端口、换浏览器后自动读回。
+启动成功后，终端会显示 `OfferForge 已启动：http://127.0.0.1:8790/`，浏览器自动打开，左上角显示 **本地伴侣**。存储方式会自动识别，不需要再填 GitHub Token。用完在终端按 <kbd>Ctrl</kbd>+<kbd>C</kbd> 停止。模型配置（含 API Key）会写进本目录的 `secrets.json`（不进 git），换端口、换浏览器后自动读回。
 
 Windows 用户可以生成快捷方式（项目目录和开始菜单各一个，另有一个「停止 OfferForge」）。启动时不弹黑窗，用 Edge 应用窗口打开（没装 Edge 时用默认浏览器），窗口和固定到任务栏的图标合并成一个按钮：
 
@@ -207,11 +253,28 @@ powershell -ExecutionPolicy Bypass -File tools\make_shortcuts.ps1
 ```
 
 <details>
+<summary><b>以后怎么更新 OfferForge</b></summary>
+
+- **网页版和手机**：在你 Fork 的仓库页面点 **Sync fork** → **Update branch**，Cloudflare 会自动重新部署。
+- **电脑端**：Fork 更新后，在 `OfferForge` 目录运行：
+
+```powershell
+git pull
+npm install
+npm run build
+```
+
+然后重启本地伴侣。你的 `notes/`、`config.json` 和 `secrets.json` 不受影响。
+
+</details>
+
+<details>
 <summary><b>两端是怎么同步的</b></summary>
 
 - **电脑上改**：网页里提交复习、导入面经，或者直接用编辑器改 `.md`，本地伴侣会在几秒的防抖后自动 `commit` 并 `push` 到私有仓库；关闭前会再推送一次。
 - **手机上改**：提交复习时直接通过 GitHub API 写入私有仓库。
 - **电脑拉取手机的改动**：本地伴侣启动时 `pull` 一次，运行期间每 5 分钟检查一次远端（`sync.remotePollSeconds`）。
+- **看到对方的最新内容**：打开应用时会自动加载；已经开着的页面，点右上角的同步按钮。
 - 复习记录只合并目标题目的 `- 复习：` 和 `- 状态：` 两行，日记按日期合并，活动日志按事件合并，两端同时使用也不会互相覆盖。
 - `sync.checkAppUpdate` 开启时，快捷方式启动会顺便检查 OfferForge 程序本身有没有新提交，并在本地没有改动时自动快进更新。
 
@@ -238,6 +301,147 @@ powershell -ExecutionPolicy Bypass -File tools\setup_notes_sync.ps1 -GitHubRepo 
 - **不想部署网页版**：电脑端只做第 4 步也能完整使用，手机端则需要一个能访问的部署地址。
 
 </details>
+
+## 📝 添加题目与笔记
+
+新建的题库是空的。有三种方式把内容放进去，可以混用：
+
+| 你手上有 | 用这个方式 | 需要模型 Key |
+|---|---|---|
+| 一篇面经原文 | [方式一：在应用里导入](#方式一在应用里导入面经) | 是 |
+| 很长的面经，想边聊边整理 | [方式二：让 Claude Code 等工具整理](#方式二让-claude-code-等工具整理) | 否 |
+| 自己写的题目、八股笔记 | [方式三：直接放 Markdown 文件](#方式三直接放-markdown-文件) | 否 |
+
+### 方式一：在应用里导入面经
+
+打开 **导入** → **Track B · 应用内导入**：
+
+<img src="docs/screenshots/setup/import-1-paste.webp" alt="导入第一步：填写标题、粘贴面经原文、点击拆题去重" width="100%">
+
+1. 填写帖子标题，例如「某厂后端二面」。
+2. 粘贴面经原文，每行一个问题效果最好。
+3. 点击 **DeepSeek 拆题去重**（使用你在设置里配置的模型）。
+
+拆题完成后会打开审核抽屉：
+
+<img src="docs/screenshots/setup/import-2-review.webp" alt="导入第二步：在审核抽屉里勾选新题、修改题干和小节、写入题库" width="100%">
+
+4. 取消勾选不想要的题。
+5. 修改题干。
+6. 填写所属小节（例如 `1.4 Redis`），需要时填写追问链。
+7. 点击 **生成答案并写入题库**。
+
+写入后，到 **卡片 → 新题首刷** 就能开始练。导错了可以在导入页点 **撤销本次导入**；它会把题库恢复到导入前，之后产生的复习记录也会一起回退，所以请尽早撤销。
+
+### 方式二：让 Claude Code 等工具整理
+
+1. 打开 **导入** → **Track A · Claude 伴学**，点击 **复制伴学规范与项目画像**。
+2. 在能修改你数据仓库的 AI 工具（例如 Claude Code）里打开仓库目录，电脑端就是 `notes/`。
+3. 把规范和面经原文一起发给它，让它写入题库。
+4. 回到 OfferForge，点右上角的同步按钮。
+
+### 方式三：直接放 Markdown 文件
+
+所有内容都放在数据仓库的 `questions/` 目录里，这个目录就是应用里的「知识库目录」。放在它外面的文件不会显示。
+
+**文件放进去的办法**
+
+- **电脑**：把 `.md` 文件复制到 `notes/questions/`，可以建子文件夹。本地伴侣会自动提交并推送。
+- **手机或没有装本地伴侣**：在 GitHub 打开你的 `myNotes` 仓库 → 进入 `questions` → **Add file** → **Upload files** → 拖入文件 → **Commit changes**。
+
+放好后点应用右上角的同步按钮。只识别 UTF-8 编码的 `.md` 文件，Word 和 PDF 需要先转成 Markdown；笔记里的图片目前不会直接显示。
+
+**普通笔记**：任意 Markdown 都可以，在题库里阅读和搜索，不会变成卡片。
+
+**能刷的题目**：按下面的格式写进 `questions/knowledge.md`，可以直接复制这道题再改：
+
+```markdown
+## 1. 后端
+
+### 1.4 Redis
+
+<a id="真题-Redis-01"></a>
+##### 真题-Redis-01 Redis 的 RDB 和 AOF 怎么选？
+- 来源：2026-12-20 自己整理（出现 1 次）
+- 状态：⏳
+- 得分点（3）：RDB 是定时快照，恢复快｜AOF 追加写命令，丢失少｜生产环境通常两者同开
+- 答案：RDB 按时间点生成快照，文件小、恢复快，但会丢失最后一次快照之后的数据。
+  AOF 记录每条写命令，默认每秒刷盘，最多丢约 1 秒数据，但文件更大、恢复更慢。
+```
+
+- `题号` 在全库唯一，`<a id>` 和五级标题里的题号要一致。
+- 得分点之间用全角竖线 `｜` 分隔。没有得分点的题不能做成卡片。
+- `答案` 必须是最后一个字段，写在它后面的内容都会算作答案。
+- `状态` 写 `⏳`，题目就会出现在「新题首刷」里。
+
+完整字段见[题库 Markdown 格式](#-数据怎么存)。题多了可以拆成多个文件，新文件默认是「仅读」，需要手动切换：
+
+<img src="docs/screenshots/setup/library.webp" alt="题库页：编号标出复习和仅读标签，以及新加入的题目" width="100%">
+
+1. **🃏 复习**：里面的题目会进入卡片和复习排期。
+2. **📖 仅读**：只能阅读和搜索。点一下标签就能切换，文件夹的设置对里面的文件都生效。
+3. 刚放进去的题目，点开可以看到得分点和答案。
+
+### 添加项目文档
+
+「项目」页需要先登记才会显示内容：
+
+1. 在数据仓库新建 `projects/my-project/`，放入 `outline.md`、`walkthrough.md`、`exams.md`。每个文件用 `## 1. 核心链路` 这样的二级标题分章，编号与下面的 `key` 对应。
+2. 编辑仓库根目录的 `workspace.json`，把 `"projects": []` 换成：
+
+```json
+"projects": [{
+  "id": "my-project",
+  "name": "我的项目",
+  "subtitle": "一句话简介",
+  "root": "projects/my-project",
+  "layout": "chapters",
+  "chapters": [{ "key": "1", "title": "核心链路" }],
+  "layers": [
+    { "label": "链路大纲", "file": "outline.md", "kind": "outline" },
+    { "label": "实现走读", "file": "walkthrough.md" },
+    { "label": "考核", "file": "exams.md", "kind": "exam" }
+  ]
+}]
+```
+
+3. 点右上角的同步按钮，打开 **项目** 页：
+
+<img src="docs/screenshots/setup/project.webp" alt="项目页：左侧章节，右侧大纲、走读、考核三层标签" width="100%">
+
+三类文件的写法：
+
+```markdown
+<!-- outline.md：→ 后面的关键词在背诵模式下会被遮住 -->
+## 1. 核心链路
+- 下单 → 校验库存并预留
+
+<!-- walkthrough.md：普通 Markdown -->
+## 1. 核心链路
+在同一个事务里写订单和预留记录。
+
+<!-- exams.md：L 开头的编号，下一行写状态（✅ ⚠️ ❗ ⏳）和日期 -->
+## 1. 核心链路
+### L1.1 如何避免超卖
+✅ 讲通 · 2026-12-20
+
+用带剩余量检查的单条 UPDATE。
+```
+
+想让 AI 在导入和判分时了解你的项目，还需要到 **设置 → 项目画像** 添加画像，页面上有两种采集方式的说明。
+
+## ❓ 常见问题
+
+| 现象 | 处理 |
+|---|---|
+| 手机每次打开都回到未连接状态 | 设置里没有勾选「在本机记住令牌」。勾选后重新填写令牌，再点「保存并连接」 |
+| 报 `GitHub 401` | 令牌过期或复制不完整，重新生成并填写 |
+| 报 `GitHub 403` 或 `404` | 仓库名写错，或令牌没有授权这个仓库、缺少 Contents 写权限 |
+| 放进去的文件看不到 | 确认文件是 `.md`、在 `questions/` 目录里，然后点右上角的同步按钮 |
+| 题目能看到，但卡片里没有 | 确认所在文件是「🃏 复习」，题目写了得分点，状态是 `⏳` 或已经复习过 |
+| 手机看不到电脑上的改动 | 电脑端推送需要几秒，之后在手机点同步按钮；仍没有就在电脑的 `notes` 目录运行 `git push` 看报错 |
+| 打开 `127.0.0.1:8790` 提示还没有构建前端 | 在 `OfferForge` 目录运行 `npm install` 和 `npm run build` |
+| 启动时提示端口已被占用 | 可能已经在运行，直接打开网页；否则修改 `config.json` 的 `port` |
 
 ## 🗃️ 数据怎么存
 
@@ -309,7 +513,7 @@ src/
 ├── core/        # 与 UI 无关的引擎：Markdown 解析、SRS 排期、复习合并、存储适配器、LLM 客户端
 ├── modules/     # 题库 / 卡片 / 导入 / 项目 / DiaryLens / 设置 六个模块
 ├── shell/       # 顶栏、侧边栏、手机底栏、弹窗等外壳
-└── styles/      # 设计令牌与五套主题
+└── styles/      # 设计令牌与六套主题
 server.py        # 可选本地伴侣（Python 标准库）
 git_sync.py      # 自动 pull / push 与 JSON 冲突合并
 launcher.pyw     # Windows 无窗口启动器
