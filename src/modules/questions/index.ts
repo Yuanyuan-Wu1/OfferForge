@@ -1,17 +1,17 @@
 import {
   buildDeck, buildFirstPassDeck, collect, dailyCounts, generateKnowledgeList, heatmapGrid, knowledgeItems, LEVEL_LABEL, level,
-  inline, libraryFiles, libraryParent, pointStats, projectExams, rangeOf, render as renderMd,
-  reviewStats, schedule, setReviewRule, STATUS_ORDER, streak, summaryText, todayStr, topics, CIRCLED,
-  type LibraryNode, type Question, type TreeNode,
+  appendToTrash, inline, libraryFiles, libraryParent, markDeletedInPosts, normalizeLibraryPath, pointStats, projectExams, rangeOf, render as renderMd,
+  isTrashPath, parseTrash, relinkInPosts, removeQuestionFromMarkdown, removeTrashEntry, restoreQuestionToMarkdown, reviewStats, schedule, setReviewRule, STATUS_ORDER, streak, summaryText, todayStr, topics, CIRCLED,
+  TRASH_FILE, type LibraryNode, type TrashEntry, type Question, type RemoteFile, type TreeNode,
 } from "../../core";
 import {
-  copyText, debounce, errText, esc, ICONS, STATUS_META, statusBadge,
+  confirmDialog, copyText, debounce, errText, esc, ICONS, STATUS_META, statusBadge,
   type AppContext, type ModuleInstance, type Route,
 } from "../../shell/shell";
 import { cachedParsedProjects } from "../projects/index";
 
-type Tab = "browse" | "queue" | "posts" | "stats";
-const TABS: Array<[Tab, string]> = [["browse", "题库"], ["queue", "复习队列"], ["posts", "面经帖子"], ["stats", "学习总结"]];
+type Tab = "browse" | "queue" | "posts" | "stats" | "trash";
+const TABS: Array<[Tab, string]> = [["browse", "题库"], ["queue", "复习队列"], ["posts", "面经帖子"], ["stats", "学习总结"], ["trash", "回收站"]];
 const SEARCH_SCOPES = [["all", "全部"], ["review", "仅复习库"], ["docs", "仅笔记文档"]] as const;
 
 const ui = {
@@ -70,6 +70,8 @@ export function mountQuestions(root: HTMLElement, ctx: AppContext, route: Route)
   let scopeBusy = false;
   let offlineProgress: string | undefined;
   let active = true;
+  let deleting = false;
+  const bin = { entries: undefined as TrashEntry[] | undefined, error: "", restoring: "" };
 
   function indexTree(items: LibraryNode[]) {
     for (const node of items) {
@@ -113,6 +115,7 @@ export function mountQuestions(root: HTMLElement, ctx: AppContext, route: Route)
     if (ui.tab === "browse") renderBrowse();
     else if (ui.tab === "queue") renderQueue();
     else if (ui.tab === "posts") renderPosts();
+    else if (ui.tab === "trash") renderTrash();
     else renderStats();
   }
 
@@ -276,6 +279,8 @@ export function mountQuestions(root: HTMLElement, ctx: AppContext, route: Route)
           : q.points.length ? `<button class="btn primary" data-practice="${esc(q.id)}" title="不写复习记录、不改题目状态">${ICONS.cards}<span>练习（不计入复习）</span></button>` : ""}
         <button class="btn" data-toggle-recite>${ui.recite ? "退出背诵模式" : "背诵模式"}</button>
         <button class="btn ghost" data-copy-id="${esc(q.sourceId ?? q.id)}">${ICONS.copy}<span>复制题号</span></button>
+        <button class="btn ghost danger" data-delete-q="${esc(q.id)}" ${deleting ? "disabled" : ""}
+          title="从题库移除，原文移入回收站 ${TRASH_FILE}">${deleting ? "删除中…" : "删除"}</button>
       </div>
       ${q.variants.length ? `<section class="d-sec"><h3>原问法</h3><ul class="variants">${q.variants.map(v => `<li>${esc(v)}</li>`).join("")}</ul></section>` : ""}
       <section class="d-sec"><h3>得分点 <span class="muted small">（右侧为历史命中率）</span></h3>${points}</section>
@@ -631,6 +636,149 @@ export function mountQuestions(root: HTMLElement, ctx: AppContext, route: Route)
     finally { offlineProgress = undefined; if (active) refreshLibraryView(); }
   }
 
+  /** Every posts index that may link to questions in sourcePath. */
+  function postsPathsExcept(sourcePath: string): string[] {
+    return [...new Set([normalizeLibraryPath(ctx.state.workspace.paths.posts),
+      ...[...ctx.state.docCache].filter(([, doc]) => doc.kind === "posts-index").map(([path]) => path)])]
+      .filter(path => path !== sourcePath);
+  }
+
+  /* ───── 回收站 ───── */
+
+  async function loadTrash() {
+    const adapter = ctx.state.adapter;
+    try {
+      const file = await adapter.readText(TRASH_FILE);
+      if (adapter !== ctx.state.adapter) return;
+      bin.entries = parseTrash(file?.text ?? "").reverse();
+      bin.error = "";
+    } catch (error) {
+      bin.error = errText(error);
+    }
+    if (active && ui.tab === "trash") renderTrash();
+  }
+
+  function renderTrash() {
+    if (!bin.entries && !bin.error) void loadTrash();
+    const items = bin.entries ?? [];
+    body.innerHTML = `<div class="posts-wrap">
+      <p class="muted small">删除的题目保存在仓库的 <code>${esc(TRASH_FILE)}</code>。恢复会把题目放回原文件的原小节，复习记录一并带回。</p>
+      ${bin.error ? `<div class="empty-state"><p>读取回收站失败：${esc(bin.error)}</p><button class="btn sm" data-trash-reload>重试</button></div>`
+        : !bin.entries ? `<div class="skeleton-list">${"<div class='sk'></div>".repeat(3)}</div>`
+        : !items.length ? `<div class="empty-state"><p>回收站是空的</p></div>`
+        : items.map(entry => `<article class="card post-card">
+          <header class="qg-head"><div><h3>${esc(entry.title)}</h3>
+            <div class="muted small"><code>${esc(entry.id)}</code> · 删除于 ${esc(entry.deletedAt)} · ${esc(entry.sourcePath)}${entry.location.length ? ` › ${entry.location.map(esc).join(" › ")}` : ""}</div></div>
+            <button class="btn primary sm" data-trash-restore="${esc(entry.key)}" ${bin.restoring ? "disabled" : ""}>${bin.restoring === entry.key ? "恢复中…" : "恢复"}</button></header>
+          <details><summary class="muted small">查看原文</summary><pre class="md">${esc(entry.block.join("\n"))}</pre></details>
+        </article>`).join("")}
+    </div>`;
+  }
+
+  async function restoreFromTrash(key: string) {
+    if (bin.restoring) return;
+    bin.restoring = key;
+    renderTrash();
+    const adapter = ctx.state.adapter;
+    try {
+      const trashFile = await adapter.readText(TRASH_FILE);
+      const entry = parseTrash(trashFile?.text ?? "").find(item => item.key === key);
+      if (!trashFile || !entry) throw new Error("回收站里找不到这道题，可能已在别处恢复");
+      const sourcePath = normalizeLibraryPath(entry.sourcePath || ctx.state.workspace.paths.knowledge);
+      if (isTrashPath(sourcePath) || !/\.md$/i.test(sourcePath)) throw new Error(`原文件路径无效：${sourcePath}`);
+      const postsPaths = postsPathsExcept(sourcePath);
+      const [source, ...posts] = await Promise.all([sourcePath, ...postsPaths].map(path => adapter.readText(path)));
+      const restored = restoreQuestionToMarkdown(source?.text ?? "", entry);
+      const message = `OfferForge: restore ${restored.id} from trash`;
+      const written: RemoteFile[] = [];
+      const write = async (path: string, text: string, sha: string) => {
+        if (adapter !== ctx.state.adapter) throw new Error("工作区已切换");
+        const result = await adapter.writeText(path, text, message, sha);
+        written.push({ path, text, sha: result.sha, size: new TextEncoder().encode(text).length });
+      };
+      // Bank first: if a later write fails, the question exists twice rather than nowhere.
+      try {
+        await write(sourcePath, restored.text, source?.sha ?? "");
+        for (const [i, file] of posts.entries()) {
+          if (!file) continue;
+          const text = relinkInPosts(file.text, postsPaths[i], sourcePath, entry.id, restored.id);
+          if (text !== file.text) await write(postsPaths[i], text, file.sha);
+        }
+      } finally {
+        if (written.length && adapter === ctx.state.adapter) {
+          ctx.updateLibraryFiles(written);
+          ctx.notify("library");
+        }
+      }
+      const remaining = removeTrashEntry(trashFile.text, key);
+      if (remaining !== null) await adapter.writeText(TRASH_FILE, remaining, message, trashFile.sha);
+      bin.entries = parseTrash(remaining ?? trashFile.text).reverse();
+      ctx.toast([`已恢复 ${restored.id}`,
+        restored.id !== entry.id ? `原题号 ${entry.id} 已被占用，改为 ${restored.id}` : "",
+        restored.placed ? "" : "原小节已不存在，放在了文件末尾"].filter(Boolean).join("；"), restored.placed ? "ok" : "warn");
+    } catch (error) {
+      ctx.toast(`恢复失败：${errText(error)}`, "error");
+      bin.entries = undefined;
+    } finally {
+      bin.restoring = "";
+      if (active && ui.tab === "trash") renderTrash();
+    }
+  }
+
+  /** Remove a question from its bank, append the original block to the trash file, and unlink it from posts. */
+  async function deleteQuestion(id: string) {
+    const q = browse().byId.get(id);
+    if (!q || deleting) return;
+    const sourceId = q.sourceId ?? q.id;
+    const ok = await confirmDialog(`删除「${sourceId} ${q.title}」？题目会从题库移除，原文（含复习记录）移入回收站 ${TRASH_FILE}，面经帖子里的引用会标成已删除。`,
+      "移入回收站", true);
+    if (!ok) return;
+    deleting = true;
+    refreshLibraryView();
+    const adapter = ctx.state.adapter;
+    const ws = ctx.state.workspace;
+    try {
+      const sourcePath = normalizeLibraryPath(q.sourcePath ?? ws.paths.knowledge);
+      const postsPaths = postsPathsExcept(sourcePath);
+      const [source, trash, ...posts] = await Promise.all([sourcePath, TRASH_FILE, ...postsPaths].map(path => adapter.readText(path)));
+      const removed = source && removeQuestionFromMarkdown(source.text, sourceId);
+      if (!source || !removed) throw new Error(`在 ${sourcePath} 里找不到 ${sourceId}`);
+      const message = `OfferForge: move ${sourceId} to trash`;
+      const encodedSize = (text: string) => new TextEncoder().encode(text).length;
+      // Trash first: if a later write fails, the question is duplicated rather than lost.
+      const trashText = appendToTrash(trash?.text ?? "", { id: sourceId, title: q.title, sourcePath,
+        location: q.path, block: removed.block, deletedAt: new Date() });
+      await adapter.writeText(TRASH_FILE, trashText, message, trash?.sha ?? "");
+      const written: RemoteFile[] = [];
+      const write = async (path: string, text: string, sha: string) => {
+        if (adapter !== ctx.state.adapter) throw new Error("工作区已切换");
+        const result = await adapter.writeText(path, text, message, sha);
+        written.push({ path, text, sha: result.sha, size: encodedSize(text) });
+      };
+      try {
+        await write(sourcePath, removed.text, source.sha);
+        for (const [i, file] of posts.entries()) {
+          if (!file) continue;
+          const text = markDeletedInPosts(file.text, postsPaths[i], sourcePath, sourceId);
+          if (text !== file.text) await write(postsPaths[i], text, file.sha);
+        }
+      } finally {
+        if (written.length && adapter === ctx.state.adapter) {
+          ctx.updateLibraryFiles(written);
+          ctx.notify("library");
+        }
+      }
+      if (ui.selectedId === id) ctx.navigate("questions", "", ui.libraryPath ? { file: ui.libraryPath } : undefined);
+      bin.entries = undefined;
+      ctx.toast(`已删除 ${sourceId}，原文在 ${TRASH_FILE}`, "ok");
+    } catch (error) {
+      ctx.toast(`删除失败：${errText(error)}`, "error");
+    } finally {
+      deleting = false;
+      if (active) refreshLibraryView();
+    }
+  }
+
   const onClick = async (e: MouseEvent) => {
     const t = e.target as HTMLElement;
     const el = <T extends HTMLElement = HTMLElement>(sel: string) => t.closest<T>(sel);
@@ -706,6 +854,9 @@ export function mountQuestions(root: HTMLElement, ctx: AppContext, route: Route)
       ctx.navigate("cards", "", { ids: ids.join(","), label: ui.path.length ? ui.path[ui.path.length - 1] : "当前列表", autostart: "1" });
       return;
     }
+    if ((x = el("[data-delete-q]"))) { await deleteQuestion(x.dataset.deleteQ!); return; }
+    if ((x = el("[data-trash-restore]"))) { await restoreFromTrash(x.dataset.trashRestore!); return; }
+    if (el("[data-trash-reload]")) { bin.error = ""; bin.entries = undefined; renderTrash(); return; }
     if ((x = el("[data-copy-id]"))) { if (await copyText(x.dataset.copyId!)) ctx.toast("已复制题号", "ok"); return; }
     if ((x = el("[data-go]"))) { ctx.navigate(x.dataset.go as "import"); return; }
     if ((x = el("[data-range-mode]"))) { ui.stats.mode = x.dataset.rangeMode as "day"; ui.stats.knowledge = ""; renderStats(); return; }
@@ -754,7 +905,9 @@ export function mountQuestions(root: HTMLElement, ctx: AppContext, route: Route)
         loadingFiles.clear();
         ui.openFolders.clear();
         ui.selectedId = "";
+        bin.entries = undefined;
       }
+      if (reason === "all") bin.entries = undefined;
       if (reason === "all") errors.clear();
       nodes.clear();
       indexTree(tree());

@@ -6,10 +6,15 @@ export const normalizeLibraryPath = (path: string) => path.replace(/\\/g, "/").s
   .filter(part => part && part !== ".").join("/");
 export const libraryParent = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
 
+/** Repository folder for deleted questions. Visible, because the companion's git sync skips dot folders. */
+export const TRASH_DIR = "trash";
+export const isTrashPath = (repoPath: string) => repoPath === TRASH_DIR || repoPath.startsWith(TRASH_DIR + "/");
+
 export function libraryFile(root: string, repoPath: string, sha: string, size: number): LibraryTreeFile | undefined {
   const prefix = root ? root + "/" : "";
   const relPath = repoPath.slice(prefix.length);
-  if (!repoPath.startsWith(prefix) || !/\.md$/i.test(relPath) || repoPath.split("/").some(part => part.startsWith("."))) return;
+  if (!repoPath.startsWith(prefix) || !/\.md$/i.test(relPath) || isTrashPath(repoPath) ||
+    repoPath.split("/").some(part => part.startsWith("."))) return;
   return { relPath, repoPath, name: relPath.split("/").at(-1)!, sha, size };
 }
 
@@ -142,6 +147,15 @@ export function parseDocNote(text: string, relPath: string, repoPath: string): P
         markdown: lines.slice(index + 1, blocks[firstBlock + i + 1]?.index ?? end).join("\n").trim() })) };
   });
   return { relPath, repoPath, title, introMarkdown, sections, rawMarkdown: text };
+}
+
+/** Path of toFile as written in a Markdown link from fromFile; both are repository paths. */
+export function relativeLibraryPath(fromFile: string, toFile: string): string {
+  const from = fromFile.split("/").slice(0, -1);
+  const to = toFile.split("/");
+  let i = 0;
+  while (i < from.length && i < to.length - 1 && from[i] === to[i]) i++;
+  return [...from.slice(i).map(() => ".."), ...to.slice(i)].join("/");
 }
 
 /** Resolve Markdown links against their source file without allowing a path above the repository. */

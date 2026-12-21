@@ -142,7 +142,7 @@ export async function runTrackBStage2(config: TrackBSettings, { drafts, profiles
   return output;
 }
 
-function markdownDocument(text: string) {
+export function markdownDocument(text: string) {
   const bom = text.startsWith("\ufeff") ? "\ufeff" : "";
   const tokens = text.slice(bom.length).split(/(\r\n|\n|\r)/);
   const lines = tokens.filter((_, i) => i % 2 === 0);

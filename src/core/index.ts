@@ -9,6 +9,7 @@ export * from "./projects-parser";
 export * from "./summary";
 export * from "./review-merge";
 export * from "./import-writer";
+export * from "./question-trash";
 export * from "./profile";
 export * from "./diary-merge";
 export * from "./activity-merge";

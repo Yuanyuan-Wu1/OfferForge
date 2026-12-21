@@ -12,6 +12,8 @@ import {
   schedule, slug, streak, testLLMConnection, utf8ToBase64,
   buildLibraryTree, cacheFolderForOffline, collect, detectDocKind, getCachedLibraryText, libraryFile, libraryFiles,
   mergeMultiBankLibraries, normalizeLibraryConfig, parseDocNote, rangeOf, readTextCached, resolveLibraryLink, resolveReviewable, setReviewRule,
+  appendToTrash, markDeletedInPosts, parseTrash, relinkInPosts, removeQuestionFromMarkdown, removeTrashEntry,
+  restoreQuestionToMarkdown, TRASH_FILE,
   type ChatMessage, type DeviceSettings, type FetchImpl, type ImportNewQuestionDraft, type ImportStage1Result,
   type LibraryTreeFile, type ProjectSourceConfig, type ReviewOp,
 } from "../src/core";
@@ -345,6 +347,84 @@ describe("browser-direct LLM", () => {
     expect(list.text).toBe("并发控制：核心线程；拒绝策略");
     expect(body(fetchImpl.mock.calls[1][1])).not.toHaveProperty("response_format");
     expect(await testLLMConnection(llm, { fetchImpl })).toContain("deepseek-flash");
+  });
+});
+
+describe("moving questions to the trash", () => {
+  const bank = "library/面经/真题-按知识点.md";
+  const postsPath = "library/面经/真题-按帖子.md";
+
+  it("cuts one block, unlinks it from posts, and keeps BOM, CRLF and the rest of the library intact", () => {
+    const knowledge = "\ufeff" + DEMO_KNOWLEDGE_MD.replaceAll("\n", "\r\n");
+    const before = buildLibrary(knowledge, DEMO_POSTS_MD);
+    const target = before.questions[0];
+    const removed = removeQuestionFromMarkdown(knowledge, target.id)!;
+    expect(removed.block[0]).toBe(`<a id="${target.id}"></a>`);
+    expect(removed.block[1]).toMatch(new RegExp(`^##### ${target.id} `));
+    expect(removed.text.startsWith("\ufeff")).toBe(true);
+    expect(removed.text.replaceAll("\r\n", "")).not.toContain("\n");
+    expect(removed.text).not.toContain("\r\n\r\n\r\n");
+    const posts = markDeletedInPosts(DEMO_POSTS_MD, postsPath, bank, target.id);
+    expect(posts).toContain(`~~${target.id}~~（已删除）`);
+    expect(markDeletedInPosts(DEMO_POSTS_MD, postsPath, "other/bank.md", target.id)).toBe(DEMO_POSTS_MD);
+    const after = buildLibrary(removed.text, posts);
+    expect(after.byId.has(target.id)).toBe(false);
+    expect(after.questions.map(q => q.id)).toEqual(before.questions.slice(1).map(q => q.id));
+    expect(after.checks.filter(c => c.includes(target.id))).toEqual([]);
+    expect(removeQuestionFromMarkdown(removed.text, target.id)).toBeNull();
+  });
+
+  it("appends a restorable entry and keeps the trash folder out of the library", () => {
+    const block = ['<a id="真题-X-01"></a>', "##### 真题-X-01 题干", "- 状态：⏳"];
+    const entry = { id: "真题-X-01", title: "题干", sourcePath: bank, location: ["1. 后端", "1.1 Java"], block, deletedAt: new Date(2026, 11, 20, 9, 5) };
+    const once = appendToTrash("", entry);
+    expect(once).toMatch(/^# 回收站/);
+    expect(once).toContain("## 2026-12-20 09:05 真题-X-01 题干\n\n- 原文件：library/面经/真题-按知识点.md\n- 原位置：1. 后端 › 1.1 Java\n\n" + block.join("\n") + "\n");
+    const twice = appendToTrash(once, { ...entry, id: "真题-X-02" });
+    expect(twice.startsWith(once.trimEnd())).toBe(true);
+    expect(twice.match(/^---$/gm)).toHaveLength(2);
+    expect(libraryFile("", TRASH_FILE, "sha", 1)).toBeUndefined();
+    expect(libraryFile("", "trashy/notes.md", "sha", 1)).toBeDefined();
+  });
+
+  it("restores a deleted question to its section, relinks posts, and empties the trash entry", () => {
+    const before = buildLibrary(DEMO_KNOWLEDGE_MD, DEMO_POSTS_MD);
+    const target = before.questions[0];
+    const removed = removeQuestionFromMarkdown(DEMO_KNOWLEDGE_MD, target.id)!;
+    const posts = markDeletedInPosts(DEMO_POSTS_MD, postsPath, bank, target.id);
+    let trash = appendToTrash("", { id: target.id, title: target.title, sourcePath: bank, location: target.path,
+      block: removed.block, deletedAt: new Date(2026, 11, 20, 9, 5) });
+    trash = appendToTrash(trash, { id: "真题-X-01", title: "另一题", sourcePath: bank, location: [],
+      block: ['<a id="真题-X-01"></a>', "##### 真题-X-01 另一题", "- 状态：⏳"], deletedAt: new Date(2026, 11, 20, 9, 6) });
+    const [entry, other] = parseTrash(trash);
+    expect(entry).toMatchObject({ id: target.id, title: target.title, sourcePath: bank, location: target.path, block: removed.block });
+
+    const restored = restoreQuestionToMarkdown(removed.text, entry);
+    expect(restored).toMatchObject({ id: target.id, placed: true });
+    const relinked = relinkInPosts(posts, postsPath, bank, entry.id, restored.id);
+    expect(relinked).toBe(DEMO_POSTS_MD);
+    const after = buildLibrary(restored.text, relinked);
+    expect(after.byId.get(target.id)).toMatchObject({ path: target.path, reviews: target.reviews, answer: target.answer });
+    expect(after.questions.map(q => q.id).sort()).toEqual(before.questions.map(q => q.id).sort());
+    expect(after.checks).toEqual(before.checks);
+
+    const left = removeTrashEntry(trash, entry.key)!;
+    expect(parseTrash(left).map(e => e.id)).toEqual(["真题-X-01"]);
+    expect(left.match(/^---$/gm)).toHaveLength(1);
+    const empty = removeTrashEntry(left, other.key)!;
+    expect(parseTrash(empty)).toEqual([]);
+    expect(empty).toMatch(/^# 回收站[\s\S]*原位置。\n$/);
+  });
+
+  it("renumbers a restored question whose ID was reused and falls back to the end of the file", () => {
+    const block = ['<a id="真题-Java-01"></a>', "##### 真题-Java-01 旧题", "- 状态：⏳"];
+    const restored = restoreQuestionToMarkdown(DEMO_KNOWLEDGE_MD, { id: "真题-Java-01", location: ["不存在的小节"], block });
+    expect(restored.placed).toBe(false);
+    expect(restored.id).not.toBe("真题-Java-01");
+    expect(restored.text.trimEnd().endsWith(`##### ${restored.id} 旧题\n- 状态：⏳`)).toBe(true);
+    const lib = buildLibrary(restored.text, "");
+    expect(lib.byId.get(restored.id)?.title).toBe("旧题");
+    expect(lib.checks.filter(c => c.includes("重复"))).toEqual([]);
   });
 });
 

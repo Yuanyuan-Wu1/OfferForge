@@ -233,7 +233,7 @@ export function parsePosts(text: string, resolveId: (id: string, href: string) =
         catch { return x[2]; }
       });
       const ask = m[2].replace(/\s*→\s*\[.*$/, "").trim();
-      if (!ids.length) warnings.push(`「${post.title}」第 ${m[1]} 题没有关联题号：${ask}`);
+      if (!ids.length && !m[2].includes("（已删除）")) warnings.push(`「${post.title}」第 ${m[1]} 题没有关联题号：${ask}`);
       section.items.push({ no: +m[1], ask, ids });
     }
   }

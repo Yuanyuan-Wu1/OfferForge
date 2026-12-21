@@ -1,5 +1,5 @@
 import {
-  applyImportToMarkdown, buildTrackAPrompt, idbGet, idbSet, normalizeLibraryPath, runTrackBStage1, runTrackBStage2, todayStr,
+  applyImportToMarkdown, buildTrackAPrompt, idbGet, idbSet, normalizeLibraryPath, relativeLibraryPath, runTrackBStage1, runTrackBStage2, todayStr,
   type ActivityEvent, type ImportBatchRecord, type ImportStage1Result, type ProjectProfile, type RemoteFile,
 } from "../../core";
 import {
@@ -21,14 +21,6 @@ const imp = {
   drawer: false,
   showPrompt: false,
 };
-
-function relPath(fromFile: string, toFile: string): string {
-  const from = fromFile.split("/").slice(0, -1);
-  const to = toFile.split("/");
-  let i = 0;
-  while (i < from.length && i < to.length - 1 && from[i] === to[i]) i++;
-  return [...from.slice(i).map(() => ".."), ...to.slice(i)].join("/");
-}
 
 export function mountImporter(root: HTMLElement, ctx: AppContext, _route: Route): ModuleInstance {
   const st = ctx.state;
@@ -260,9 +252,9 @@ export function mountImporter(root: HTMLElement, ctx: AppContext, _route: Route)
       const otherBanks = new Map([...matches].map(([path, selected]) => {
         const file = originals.get(path);
         if (!file) throw new Error(`找不到题库文件：${path}`);
-        return [path, { text: file.text, file: relPath(posts, path), matches: selected }] as const;
+        return [path, { text: file.text, file: relativeLibraryPath(posts, path), matches: selected }] as const;
       }));
-      const result = applyImportToMarkdown(kText, pText, s1, generated, relPath(posts, knowledge), otherBanks);
+      const result = applyImportToMarkdown(kText, pText, s1, generated, relativeLibraryPath(posts, knowledge), otherBanks);
       const batch: ImportBatchRecord = {
         batchId: `imp-${Date.now().toString(36)}`, createdAt: new Date().toISOString(), postTitle: `${s1.postDate} ${s1.postTitle}`,
         addedIds: result.addedIds, matchedIds: result.matchedIds, prevKnowledgeText: kText, prevPostsText: pText, files: [],
