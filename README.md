@@ -134,7 +134,7 @@ OfferForge 把这些放进一个工作台：
 
 推荐的用法是**手机和电脑各一个入口，共用一个 GitHub 私有仓库**：
 
-- **手机（以及任何浏览器）**：打开你自己部署的网页版，通过 GitHub API 直接读写私有仓库，可以添加到主屏幕当 App 用。
+- **手机（以及任何浏览器）**：打开网页版（用现成的或自己部署），通过 GitHub API 直接读写私有仓库，可以添加到主屏幕当 App 用。
 - **电脑**：运行本地伴侣，直接读写私有仓库的本地克隆。改动会自动 `commit` 和 `push`，启动时和运行期间也会自动 `pull` 手机端的复习记录。
 
 下面四步做完，两端看到的就是同一份题库、复习记录和日记。只想用其中一端的话，看本节末尾的说明。
@@ -143,11 +143,30 @@ OfferForge 把这些放进一个工作台：
 
 | 用途 | 需要 |
 |---|---|
-| 网页版 + 手机 | GitHub 账号；Cloudflare Pages（或 GitHub Pages、Vercel 等任意静态托管） |
+| 网页版 + 手机 | GitHub 账号；选择自己部署时，还需要 Cloudflare Pages（或 GitHub Pages、Vercel 等任意静态托管） |
 | 电脑端本地伴侣 | [Node.js](https://nodejs.org/) 18+、[Python](https://www.python.org/) 3.9+、[Git](https://git-scm.com/)；Windows 体验最完整（无黑窗启动、Edge 应用窗口），macOS / Linux 可直接用 `python server.py --open` |
 | AI 功能（可选） | DeepSeek 或任意 OpenAI 兼容接口的 API Key；语音作答需要阿里云百炼 API Key（仅电脑端） |
 
-### 第 1 步：部署你自己的网页版
+### 第 1 步：选择网页版（二选一）
+
+| | 方式 A：直接用现成网站 | 方式 B：自己部署 |
+|---|---|---|
+| 适合 | 不改代码，想马上开始 | 想改代码，或不想把令牌填进别人维护的网站 |
+| 要做的 | 打开网址 | Fork 仓库，在 Cloudflare 部署一次 |
+| 版本更新 | 自动跟随本仓库 | 自己决定什么时候更新 |
+
+两种方式的功能和后续步骤完全相同，数据都存在你自己的 GitHub 私有仓库里。
+
+#### 方式 A：直接用现成网站
+
+打开 **[offerlib.pages.dev](https://offerlib.pages.dev)**，看到「正在体验演示数据」的横幅就可以了，直接进入[第 2 步](#第-2-步创建私有数据仓库并连接)。
+
+> [!IMPORTANT]
+> 这个网站没有后端。令牌和 API Key 只保存在你的浏览器里，笔记由浏览器直接读写 GitHub，AI 请求直接发给你选择的模型服务商，都不经过本站。但网页代码由本项目维护者发布，使用它就意味着信任维护者。请务必让令牌**只授权笔记仓库这一个仓库**；介意的话请选方式 B。
+>
+> 网站由个人维护，不保证一直可用。你的笔记在自己的仓库里，不受影响；换网址后重新填写设置即可。
+
+#### 方式 B：自己部署
 
 OfferForge 是纯静态站点，可以免费部署。以 Cloudflare Pages 为例：
 
@@ -224,7 +243,7 @@ OfferForge 是纯静态站点，可以免费部署。以 Cloudflare Pages 为例
 
 ```powershell
 # 1. 下载并构建 OfferForge
-git clone https://github.com/<你的用户名>/OfferForge.git
+git clone https://github.com/zaughterCoding/OfferForge.git    # 要改代码的话，换成你 Fork 的地址
 cd OfferForge
 npm install
 npm run build
@@ -255,8 +274,8 @@ powershell -ExecutionPolicy Bypass -File tools\make_shortcuts.ps1
 <details>
 <summary><b>以后怎么更新 OfferForge</b></summary>
 
-- **网页版和手机**：在你 Fork 的仓库页面点 **Sync fork** → **Update branch**，Cloudflare 会自动重新部署。
-- **电脑端**：Fork 更新后，在 `OfferForge` 目录运行：
+- **网页版和手机**：用现成网站的话不用管，会自动更新。自己部署的，在你 Fork 的仓库页面点 **Sync fork** → **Update branch**，Cloudflare 会自动重新部署。
+- **电脑端**：在 `OfferForge` 目录运行（克隆的是自己的 Fork 时，先点 Sync fork）：
 
 ```powershell
 git pull
@@ -298,7 +317,7 @@ powershell -ExecutionPolicy Bypass -File tools\setup_notes_sync.ps1 -GitHubRepo 
 
 - **只用网页版 / 手机**：做完第 1–3 步即可，不需要 Node、Python 和本地伴侣。
 - **只用电脑、不要 GitHub**：做第 4 步，但跳过克隆数据仓库：新建 `notes/questions/` 目录，放两个空文件 `knowledge.md` 和 `posts.md`，并把 `config.json` 里的 `sync.enabled` 改成 `false`。
-- **不想部署网页版**：电脑端只做第 4 步也能完整使用，手机端则需要一个能访问的部署地址。
+- **不想自己部署**：手机用第 1 步方式 A 的现成网站，电脑端做第 4 步，两端照样同步。
 
 </details>
 

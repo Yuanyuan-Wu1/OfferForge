@@ -137,7 +137,7 @@ Review a few cards on your commute, and the same records are waiting on your des
 
 The recommended setup is **one entry point on your phone and one on your computer, sharing one private GitHub repository**:
 
-- **Phone (and any browser)**: open the web app you deployed yourself. It reads and writes the private repo through the GitHub API, and you can add it to your home screen as an app.
+- **Phone (and any browser)**: open the web app (the hosted one or your own deployment). It reads and writes the private repo through the GitHub API, and you can add it to your home screen as an app.
 - **Computer**: run the local companion, which reads and writes a local clone of the same repo. It commits and pushes your changes automatically, and pulls the reviews you made on your phone on start and while running.
 
 After the four steps below, both sides see the same library, review history and journal. If you only want one of them, see the notes at the end of this section.
@@ -146,11 +146,30 @@ After the four steps below, both sides see the same library, review history and 
 
 | For | You need |
 |---|---|
-| Web app + phone | A GitHub account; Cloudflare Pages (or GitHub Pages, Vercel or any static host) |
+| Web app + phone | A GitHub account; to deploy it yourself, also Cloudflare Pages (or GitHub Pages, Vercel or any static host) |
 | Desktop companion | [Node.js](https://nodejs.org/) 18+, [Python](https://www.python.org/) 3.9+, [Git](https://git-scm.com/). Windows gets the full experience (no console window, Edge app window); on macOS / Linux run `python server.py --open` |
 | AI features (optional) | An API key for DeepSeek or any OpenAI-compatible endpoint; spoken answers need an Alibaba Cloud Bailian key (desktop only) |
 
-### Step 1: deploy your own web app
+### Step 1: choose a web app (one of two)
+
+| | Option A: use the hosted site | Option B: deploy your own |
+|---|---|---|
+| Best if | You won't change the code and want to start now | You want to change the code, or would rather not enter a token on a site someone else maintains |
+| What to do | Open the address | Fork the repo and deploy it once on Cloudflare |
+| Updates | Follow this repository automatically | You decide when to update |
+
+Features and all later steps are the same, and your data stays in your own private GitHub repo either way.
+
+#### Option A: use the hosted site
+
+Open **[offerlib.pages.dev](https://offerlib.pages.dev)**. Once you see the banner 正在体验演示数据 (demo data), continue with [step 2](#step-2-create-and-connect-your-private-data-repo).
+
+> [!IMPORTANT]
+> The site has no backend. Your token and API key stay in your browser, notes go directly between the browser and GitHub, and AI requests go directly to the model provider you choose; none of it passes through this site. The page code is published by the project maintainer, though, so using it means trusting them. Make sure the token covers **only your notes repo**, or choose option B.
+>
+> The site is run by an individual and may not always be available. Your notes are safe in your own repo; at a new address you only need to enter the settings again.
+
+#### Option B: deploy your own
 
 OfferForge is a static site and can be deployed for free. With Cloudflare Pages:
 
@@ -227,7 +246,7 @@ On top of the web app, the companion adds direct reads and writes to your local 
 
 ```powershell
 # 1. Download and build OfferForge
-git clone https://github.com/<your-name>/OfferForge.git
+git clone https://github.com/zaughterCoding/OfferForge.git    # use your fork's address if you plan to change the code
 cd OfferForge
 npm install
 npm run build
@@ -258,8 +277,8 @@ powershell -ExecutionPolicy Bypass -File tools\make_shortcuts.ps1
 <details>
 <summary><b>Updating OfferForge later</b></summary>
 
-- **Web app and phone**: on your fork's GitHub page click **Sync fork** → **Update branch**. Cloudflare redeploys automatically.
-- **Computer**: once the fork is updated, run this in the `OfferForge` folder:
+- **Web app and phone**: the hosted site updates itself. For your own deployment, on your fork's GitHub page click **Sync fork** → **Update branch**. Cloudflare redeploys automatically.
+- **Computer**: run this in the `OfferForge` folder (if you cloned your own fork, click Sync fork first):
 
 ```powershell
 git pull
@@ -301,7 +320,7 @@ If the remote repo already exists, use `-RemoteUrl https://github.com/<your-name
 
 - **Web / phone only**: steps 1–3 are enough; no Node, Python or companion needed.
 - **Computer only, no GitHub**: do step 4 but skip cloning the data repo. Create `notes/questions/` with two empty files, `knowledge.md` and `posts.md`, and set `sync.enabled` to `false` in `config.json`.
-- **No web deployment**: step 4 alone gives you the full desktop experience; the phone needs a reachable deployment.
+- **No deployment of your own**: use the hosted site from step 1, option A on your phone and step 4 on your computer; both stay in sync.
 
 </details>
 
