@@ -555,7 +555,7 @@ public/sw.js     # Service Worker，离线缓存
 
 ## 📄 许可证
 
-[MIT](LICENSE) © 2026 Haokun Zheng
+[MIT](LICENSE) © 2026 zaughterCoding
 
 <div align="center">
 <sub>愿你的每一次复习，都离 Offer 更近一步。</sub>

@@ -560,7 +560,7 @@ public/sw.js     # service worker for offline caching
 
 ## 📄 License
 
-[MIT](LICENSE) © 2026 Haokun Zheng
+[MIT](LICENSE) © 2026 zaughterCoding
 
 <div align="center">
 <sub>May every review bring you one step closer to the offer.</sub>
