@@ -34,9 +34,9 @@ def read_config() -> dict:
 
 def port() -> int:
     try:
-        return int(read_config().get("port", 8765))
+        return int(read_config().get("port", 8790))
     except (TypeError, ValueError):
-        return 8765
+        return 8790
 
 
 BASE = f"http://127.0.0.1:{port()}"
@@ -53,7 +53,7 @@ def message(text: str, error: bool = False) -> None:
 
 
 def health() -> str:
-    """返回 'ok'（OfferLib 在跑，附带 pid）、'other'（端口被别的程序/旧版占用）或 'down'。"""
+    """返回 'ok'（OfferForge 在跑，附带 pid）、'other'（端口被别的程序/旧版占用）或 'down'。"""
     try:
         with urllib.request.urlopen(BASE + "/api/health", timeout=1) as r:
             data = json.loads(r.read())
@@ -137,7 +137,7 @@ def _win32():
 
 
 def find_app_windows() -> list[int]:
-    """标题含 OfferLib 的 Edge/Chromium 顶层窗口。"""
+    """标题含 OfferForge（或旧名 OfferLib）的 Edge/Chromium 顶层窗口。"""
     ctypes, wintypes = _win32()
     user32 = ctypes.windll.user32
     found: list[int] = []
@@ -284,7 +284,7 @@ def ctypes_is_zoomed(hwnd: int) -> bool:
 
 
 class WindowShowHook:
-    """SetWinEventHook 监听 EVENT_OBJECT_SHOW / NAMECHANGE，捕获新出现的 OfferLib 窗口。"""
+    """SetWinEventHook 监听 EVENT_OBJECT_SHOW / NAMECHANGE，捕获新出现的 OfferForge 窗口。"""
 
     EVENT_OBJECT_SHOW, EVENT_OBJECT_NAMECHANGE = 0x8002, 0x800C
 

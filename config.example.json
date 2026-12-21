@@ -2,7 +2,7 @@
   "notesDir": "./notes/questions",
   "knowledgeFile": "knowledge.md",
   "postsFile": "posts.md",
-  "port": 8765,
+  "port": 8790,
   "sync": {
     "enabled": true,
     "repoDir": "./notes",

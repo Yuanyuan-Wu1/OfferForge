@@ -3,7 +3,7 @@
 用法：
     python server.py            # 读取 config.json
     python server.py --open     # 启动后自动打开浏览器
-    python server.py --notes "D:/path/to/真题" --port 8765
+    python server.py --notes "D:/path/to/真题" --port 8790
 
 只用 Python 标准库，不需要安装任何依赖。服务只绑定 127.0.0.1。
 卡片复习的 /api/review 在对应题目下追加一行「- 复习：」并更新「状态」（保留 BOM 和 CRLF 换行）。
@@ -40,7 +40,6 @@ from urllib.parse import parse_qs, unquote, urlparse
 from git_sync import GitSyncManager
 
 ROOT = Path(__file__).resolve().parent
-WEB_DIR = ROOT / "web"
 CONFIG_PATH = ROOT / "config.json"
 SECRETS_PATH = ROOT / "secrets.json"
 
@@ -48,7 +47,7 @@ DEFAULT_CONFIG = {
     "notesDir": str(ROOT / "notes" / "questions"),
     "knowledgeFile": "knowledge.md",
     "postsFile": "posts.md",
-    "port": 8765,
+    "port": 8790,
 }
 
 
@@ -861,7 +860,7 @@ def diff_activity(prev: dict, cur: dict, date: str, at: str) -> list[dict]:
 
 
 class ActivityLog:
-    """OfferLib 自己记的活动日志（activity.json，不进 git）：md 里没有日期的事——导入了哪篇面经、新增了哪些题、
+    """OfferForge 自己记的活动日志（activity.json，不进 git）：md 里没有日期的事——导入了哪篇面经、新增了哪些题、
     哪些题第一次被批改——靠定时对比两份 Markdown 的快照发现，日期取文件的修改时间。复习有日期，直接读 md，不在这里记。"""
 
     POLL_SECONDS = 15
@@ -1393,34 +1392,32 @@ def make_handler(library: Library, projects: Projects, writer: ReviewWriter, gra
             self.serve_static(path)
 
         def serve_static(self, path: str) -> None:
-            if path in ("/mobile", "/legacy"):
-                self.send_response(HTTPStatus.FOUND)
-                self.send_header("Location", path + "/")
+            if path in ("/mobile", "/legacy") or path.startswith(("/mobile/", "/legacy/")):
+                # 旧版独立手机页 / legacy 页已并入同一个响应式应用，旧书签统一跳回首页
+                self.send_response(HTTPStatus.MOVED_PERMANENTLY)
+                self.send_header("Location", "/")
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
-            dist = (ROOT / "dist").resolve()
-            legacy_root = WEB_DIR.resolve()
-            has_dist = (dist / "index.html").is_file()
-            root = dist if has_dist else legacy_root
-            if path.startswith("/legacy/"):
-                root = legacy_root
-                rel = path[len("/legacy/"):] or "index.html"
-            elif path.startswith("/mobile/"):
-                root = legacy_root
-                rel = path.lstrip("/")
-                if path == "/mobile/":
-                    rel += "index.html"
-            else:
-                rel = path.lstrip("/") or "index.html"
+            root = (ROOT / "dist").resolve()
+            if not (root / "index.html").is_file():
+                body = ("还没有构建前端：请在 OfferForge 目录运行 npm install && npm run build，然后刷新页面。\n"
+                        "Frontend not built: run `npm install && npm run build` in the OfferForge folder, then reload this page.\n").encode("utf-8")
+                self.send_response(HTTPStatus.SERVICE_UNAVAILABLE)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            rel = path.lstrip("/") or "index.html"
             try:
                 target = workspace_path(root, rel)
             except ReviewError:
                 return self.send_error(HTTPStatus.NOT_FOUND)
             if not target.is_file():
-                if root != dist or Path(rel).suffix:
+                if Path(rel).suffix:
                     return self.send_error(HTTPStatus.NOT_FOUND)
-                target = dist / "index.html"
+                target = root / "index.html"
                 return self.send_file(target, spa=True)
             self.send_file(target)
 
@@ -1463,6 +1460,8 @@ def main() -> None:
         if not path.exists():
             print(f"[警告] 找不到 {path}，页面会显示错误提示。")
 
+    if not (ROOT / "dist" / "index.html").is_file():
+        print("[警告] 还没有构建前端（dist/ 不存在）：请先运行 npm install && npm run build。")
     grader = Grader(Path(args.secrets) if args.secrets else SECRETS_PATH)
     if not grader.status()["configured"]:
         print(f"[提示] 没有配置 DeepSeek API key，卡片复习的 AI 判分不可用：{grader.path}")
@@ -1483,7 +1482,11 @@ def main() -> None:
                                ActivityLog(library), git_sync, shutdown)
         server = ThreadingHTTPServer(("127.0.0.1", int(config["port"])), handler)
     except OSError as e:
-        print(f"[错误] 端口 {config['port']} 已被占用（OfferForge 可能已在运行）：{e}")
+        if getattr(e, "winerror", None) == 10013:
+            print(f"[错误] 端口 {config['port']} 被 Windows 保留（Hyper-V/WSL 的 winnat 端口段），"
+                  f"请在 config.json 里换一个 port（可用 `netsh interface ipv4 show excludedportrange protocol=tcp` 查看保留段）：{e}")
+        else:
+            print(f"[错误] 端口 {config['port']} 已被占用（OfferForge 可能已在运行）：{e}")
         sys.exit(1)
     url = f"http://127.0.0.1:{config['port']}/"
     print(f"OfferForge 已启动：{url}")

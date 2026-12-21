@@ -722,7 +722,7 @@ describe("storage adapters", () => {
       }
       return response({}, 404);
     });
-    const adapter = new LocalCompanionAdapter({ baseUrl: "http://localhost:8765/", autoRefresh: true }, { fetchImpl });
+    const adapter = new LocalCompanionAdapter({ baseUrl: "http://localhost:8790/", autoRefresh: true }, { fetchImpl });
     expect(await adapter.testConnection()).toMatchObject({ ok: true, questionCount: 8 });
     expect(await adapter.listTree("题库/面经")).toEqual([{ relPath: "笔记.md", repoPath: "题库/面经/笔记.md", name: "笔记.md", sha: "digest", size: 3 }]);
     expect(await adapter.applyReviewOps(DEMO_WORKSPACE.paths.knowledge, [operation()])).toMatchObject({ sha: "after" });

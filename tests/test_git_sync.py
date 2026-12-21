@@ -249,12 +249,6 @@ class GitSyncTests(unittest.TestCase):
         self.phone_commit()
         with patch.dict(os.environ, OFFERLIB_APP_UPDATE_JSON='{"checked": true}'):
             manager = self.manager()
-        web = self.root / "web"
-        (web / "mobile").mkdir(parents=True)
-        write(web / "mobile" / "index.html", "<title>Mobile</title>")
-        web_patch = patch.object(server, "WEB_DIR", web)
-        web_patch.start()
-        self.addCleanup(web_patch.stop)
         handler = server.make_handler(self.library, None, server.ReviewWriter(self.library), None, None, None,
                                       manager, lambda: http.shutdown())
         http = ThreadingHTTPServer(("127.0.0.1", 0), handler)
@@ -300,8 +294,8 @@ class GitSyncTests(unittest.TestCase):
         _, _, pushed = request("POST", "/api/sync/push")
         self.assertTrue(pushed["committed"] and pushed["pushed"], pushed)
         self.assertTrue(request("POST", "/api/sync/flush")[2]["ok"])
-        self.assertEqual(request("GET", "/mobile")[:2], (302, "/mobile/"))
-        self.assertEqual(request("GET", "/mobile/")[2], b"<title>Mobile</title>")
+        self.assertEqual(request("GET", "/mobile")[:2], (301, "/"))
+        self.assertEqual(request("GET", "/mobile/")[:2], (301, "/"))
         write(self.desktop / "posts.md", "API shutdown\n")
         _, _, stopped = request("POST", "/api/shutdown")
         self.assertTrue(stopped["flushed"], stopped)
@@ -379,6 +373,7 @@ class GitSyncTests(unittest.TestCase):
         git(self.phone, "pull", "--rebase", "origin", "main")
         write(self.phone / KNOWLEDGE, PHONE)
         p_diary = json.loads((self.phone / "diary/lens-state.json").read_text(encoding="utf-8"))
+        p_diary["entries"][0].update(paras=["手机补记", "刷了 Redis"], importedAt=300)
         p_diary["entries"].append({"date": "2026-12-07", "paras": ["手机打卡"], "importedAt": 300})
         p_diary["updatedAt"] = 300
         write(self.phone / "diary/lens-state.json", json.dumps(p_diary, ensure_ascii=False))
@@ -391,6 +386,10 @@ class GitSyncTests(unittest.TestCase):
 
         write(self.desktop / KNOWLEDGE, DESKTOP)
         d_diary = json.loads((self.desktop / "diary/lens-state.json").read_text(encoding="utf-8"))
+        d_diary["tasks"] = [{"id": "redis", "cat": "study", "name": "Redis", "segments": [
+            {"name": "复习", "refs": {"2026-12-06": [0]}},
+        ]}]
+        d_diary["daily"] = [{"date": "2026-12-06", "cat": "study", "label": "", "tag": "", "paras": [0]}]
         d_diary["entries"].append({"date": "2026-12-05", "paras": ["电脑补记"], "importedAt": 250})
         d_diary["updatedAt"] = 250
         write(self.desktop / "diary/lens-state.json", json.dumps(d_diary, ensure_ascii=False))
@@ -403,6 +402,9 @@ class GitSyncTests(unittest.TestCase):
         final_act = json.loads(git(self.remote, "show", "HEAD:meta/activity.json"))
         final_md = git(self.remote, "show", f"HEAD:{KNOWLEDGE}")
         self.assertEqual([e["date"] for e in final_diary["entries"]], ["2026-12-05", "2026-12-06", "2026-12-07"])
+        self.assertEqual(final_diary["entries"][1]["paras"], ["手机补记", "刷了 Redis"])
+        self.assertEqual(final_diary["tasks"][0]["segments"][0]["refs"], {"2026-12-06": [1]})
+        self.assertEqual(final_diary["daily"][0]["paras"], [1])
         self.assertEqual(len(final_act["events"]), 3)
         self.assertIn("- 答案：desktop answer\r\n", final_md)
         self.assertIn("- 复习：2026-12-07 2/2\r\n", final_md)
@@ -564,19 +566,18 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(self.request("GET", "/api/project-asset?id=new&path=demo.html"), (200, b"<title>Demo</title>"))
         self.assertEqual(self.request("GET", "/api/project-asset?id=new&path=../workspace.json")[0], 404)
 
-    def test_static_serves_dist_routes_and_legacy(self):
-        dist, web = self.root / "dist", self.root / "web"
-        dist.mkdir()
-        (web / "mobile").mkdir(parents=True)
-        write(web / "index.html", "<title>Legacy</title>")
-        write(web / "mobile" / "index.html", "<title>Mobile</title>")
-        with patch.object(server, "ROOT", self.root), patch.object(server, "WEB_DIR", web):
-            self.assertEqual(self.request("GET", "/"), (200, b"<title>Legacy</title>"))
-            self.assertEqual(self.request("GET", "/legacy/"), (200, b"<title>Legacy</title>"))
+    def test_static_serves_dist_routes_and_build_hint(self):
+        dist = self.root / "dist"
+        with patch.object(server, "ROOT", self.root):
+            status, body = self.request("GET", "/")
+            self.assertEqual(status, 503)
+            self.assertIn("npm run build".encode(), body)
+            dist.mkdir()
             write(dist / "index.html", "<head><title>OfferForge</title></head>")
             self.assertEqual(self.request("GET", "/"), (200, b"<head><title>OfferForge</title></head>"))
             self.assertEqual(self.request("GET", "/diary/day"), (200, b'<head><base href="/"><title>OfferForge</title></head>'))
-            self.assertEqual(self.request("GET", "/mobile/"), (200, b"<title>Mobile</title>"))
+            self.assertEqual(self.request("GET", "/legacy/")[0], 301)
+            self.assertEqual(self.request("GET", "/mobile/")[0], 301)
             self.assertEqual(self.request("GET", "/api/missing")[0], 404)
             self.assertEqual(self.request("GET", "/missing.js")[0], 404)
 

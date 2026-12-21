@@ -19,7 +19,7 @@
   <img alt="Storage" src="https://img.shields.io/badge/storage-your_private_GitHub_repo-181717?style=flat-square&logo=github&logoColor=white">
   <img alt="BYOK" src="https://img.shields.io/badge/LLM-BYOK_·_DeepSeek_default-4D6BFE?style=flat-square">
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-yellow?style=flat-square"></a>
-  <img alt="Tests" src="https://img.shields.io/badge/tests-32_vitest_·_23_unittest-2ea44f?style=flat-square">
+  <img alt="Tests" src="https://img.shields.io/badge/tests-36_vitest_·_23_unittest-2ea44f?style=flat-square">
 </p>
 
 [亮点](#-亮点) ·
@@ -124,60 +124,120 @@ OfferForge 把这些放进一个工作台：
 
 <img src="docs/screenshots/mobile.webp" alt="手机端：题库列表、卡片判分、DiaryLens 统计" width="100%">
 
-在窄屏上，OfferForge 自动切换为底部导航布局，按钮尺寸适合拇指点按，并适配 iPhone 安全区。用 Safari 打开后选择「分享 → 添加到主屏幕」，就会得到一个独立图标的 App。
+在窄屏上，OfferForge 自动切换为底部导航布局，按钮尺寸适合拇指点按，并适配 iPhone 安全区。用 Safari 打开后选择「分享 → 添加到主屏幕」（Android 用 Chrome「安装应用」），就会得到一个独立图标的 App。安装步骤见[快速开始](#-快速开始)。
 
 通勤路上刷几张卡，回到电脑前就能看到同一份复习记录。
 
 ## 🚀 快速开始
 
-### 方式一：部署自己的网页版（推荐）
+推荐的用法是**手机和电脑各一个入口，共用一个 GitHub 私有仓库**：
 
-OfferForge 是纯静态站点，可以免费部署到 Cloudflare Pages、GitHub Pages、Vercel 等平台。以 Cloudflare Pages 为例：
+- **手机（以及任何浏览器）**：打开你自己部署的网页版，通过 GitHub API 直接读写私有仓库，可以添加到主屏幕当 App 用。
+- **电脑**：运行本地伴侣，直接读写私有仓库的本地克隆。改动会自动 `commit` 和 `push`，启动时和运行期间也会自动 `pull` 手机端的复习记录。
+
+下面四步做完，两端看到的就是同一份题库、复习记录和日记。只想用其中一端的话，看本节末尾的说明。
+
+### 准备
+
+| 用途 | 需要 |
+|---|---|
+| 网页版 + 手机 | GitHub 账号；Cloudflare Pages（或 GitHub Pages、Vercel 等任意静态托管） |
+| 电脑端本地伴侣 | [Node.js](https://nodejs.org/) 18+、[Python](https://www.python.org/) 3.9+、[Git](https://git-scm.com/)；Windows 体验最完整（无黑窗启动、Edge 应用窗口），macOS / Linux 可直接用 `python server.py --open` |
+| AI 功能（可选） | DeepSeek 或任意 OpenAI 兼容接口的 API Key；语音作答需要阿里云百炼 API Key（仅电脑端） |
+
+### 第 1 步：部署你自己的网页版
+
+OfferForge 是纯静态站点，可以免费部署。以 Cloudflare Pages 为例：
 
 1. Fork 本仓库。
 2. Cloudflare Dashboard → **Workers & Pages** → **Create** → **Pages** → 连接你 Fork 的仓库。
 3. Build command 填 `npm run build`，Build output directory 填 `dist`，然后部署。
 
-打开网页后，你会先进入**演示模式**，可以直接体验题库、卡片、导入、项目和日记。
+部署完成后会得到一个 `https://<项目名>.pages.dev` 地址。第一次打开是**演示模式**，可以先体验题库、卡片、导入、项目和日记。
 
-### 方式二：连接你的 GitHub 私有仓库
+### 第 2 步：创建私有数据仓库
 
-1. 在 GitHub 新建一个**私有**仓库（例如 `myNotes`）。
+1. 在 GitHub 新建一个**私有**仓库（例如 `myNotes`），不用勾选添加 README。
 2. 生成一个 **Fine-grained personal access token**：只授权给这个仓库，权限只开 **Contents: Read and write**。
-3. 在 OfferForge 打开 **设置 → 存储与同步**，选择 **GitHub 私有仓库**，填写 `owner/repo`、分支和 Token。
-   - 空仓库：点击 **一键初始化空私有仓库**，自动生成标准目录。
+3. 在网页版打开 **设置 → 存储与同步**，选择 **GitHub 私有仓库**，填写 `owner/repo`、分支（`main`）和 Token。
+   - 空仓库：点击 **一键初始化空私有仓库**，自动生成标准目录（见[数据怎么存](#-数据怎么存)）。
    - 已有题库：点击 **测试连接**，会自动识别 `questions/knowledge.md` 等常见路径。
 4. （可选）在 **设置 → 模型配置** 填写 DeepSeek 或其他模型的 API Key，解锁 AI 判分、面经导入、项目分析和日记分析。
 
+### 第 3 步：手机安装
+
+1. 用手机浏览器打开第 1 步的网页地址，按第 2 步填写同一个仓库、Token 和模型 Key。
+2. iPhone 用 Safari 选择「分享 → 添加到主屏幕」；Android 用 Chrome 选择「添加到主屏幕」或「安装应用」。
+
 > [!TIP]
-> Token 和 API Key 只保存在当前浏览器的本地存储中，不会上传到任何服务器。手机和电脑需要分别填写一次。使用本地伴侣时，模型配置（含 API Key）还会同步写进伴侣目录下的 `secrets.json`（不进 git），换端口、换浏览器或清空浏览器数据后启动会自动读回。
+> Token 和 API Key 只保存在当前浏览器的本地存储中，不会上传到任何服务器，所以**每台设备、每个浏览器都需要填写一次**。
 
-### 方式三：桌面本地伴侣
+### 第 4 步：电脑端本地伴侣
 
-如果你习惯在电脑上用编辑器或 Claude Code 直接改 Markdown，可以运行本地伴侣。它额外提供：
-
-- 直接读写本地知识库目录，改完文件网页自动刷新；
-- 修改 `.md` 后防抖自动 `git commit` 和 `git push`，启动时自动 `git pull`，退出前自动推送；
-- 日记和活动日志冲突时自动合并；
-- 阿里云百炼流式语音识别（卡片作答时用）。
+本地伴侣在第 1 步网页版的基础上额外提供：直接读写本地 Markdown（用编辑器或 Claude Code 改完，网页自动刷新）、改动后防抖自动 `git commit` / `git push`、日记和活动日志冲突自动合并，以及阿里云百炼流式语音识别。
 
 ```powershell
-git clone https://github.com/zaughterCoding/OfferForge.git
+# 1. 下载并构建 OfferForge
+git clone https://github.com/<你的用户名>/OfferForge.git
 cd OfferForge
 npm install
 npm run build
 
-copy config.example.json config.json      # 填写知识库目录
-copy secrets.example.json secrets.json    # 可选：DeepSeek / 百炼 Key
+# 2. 把第 2 步的私有数据仓库克隆到 notes 目录（notes/ 已在 .gitignore 中）
+git clone https://github.com/<你的用户名>/myNotes.git notes
 
+# 3. 复制配置
+copy config.example.json config.json
+copy secrets.example.json secrets.json    # 可选：DeepSeek / 百炼 Key，也可以稍后在网页「模型配置」里填
+
+# 4. 启动
 python server.py --open
 ```
 
-Windows 用户可以生成桌面和开始菜单快捷方式。启动时不弹黑窗，应用窗口和任务栏图标会合并成一个按钮：
+`config.example.json` 默认就指向 `notes/`：`repoDir` 是数据仓库根目录，`notesDir` + `knowledgeFile` 是题库文件（`notes/questions/knowledge.md`）。如果你的数据仓库放在别处，或者题库路径不同，改这几个字段即可（支持绝对路径）。
+
+请确认在 `notes` 目录里执行 `git push` 不需要手动输入密码（Git for Windows 自带的 Git Credential Manager 或 SSH key 都可以），否则自动推送会失败。
+
+浏览器打开的是本地伴侣模式，存储方式会自动识别，不需要再填 GitHub Token。模型配置（含 API Key）会写进本目录的 `secrets.json`（不进 git），换端口、换浏览器后自动读回。
+
+Windows 用户可以生成快捷方式（项目目录和开始菜单各一个，另有一个「停止 OfferForge」）。启动时不弹黑窗，用 Edge 应用窗口打开（没装 Edge 时用默认浏览器），窗口和固定到任务栏的图标合并成一个按钮：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\make_shortcuts.ps1
 ```
+
+<details>
+<summary><b>两端是怎么同步的</b></summary>
+
+- **电脑上改**：网页里提交复习、导入面经，或者直接用编辑器改 `.md`，本地伴侣会在几秒的防抖后自动 `commit` 并 `push` 到私有仓库；关闭前会再推送一次。
+- **手机上改**：提交复习时直接通过 GitHub API 写入私有仓库。
+- **电脑拉取手机的改动**：本地伴侣启动时 `pull` 一次，运行期间每 5 分钟检查一次远端（`sync.remotePollSeconds`）。
+- 复习记录只合并目标题目的 `- 复习：` 和 `- 状态：` 两行，日记按日期合并，活动日志按事件合并，两端同时使用也不会互相覆盖。
+- `sync.checkAppUpdate` 开启时，快捷方式启动会顺便检查 OfferForge 程序本身有没有新提交，并在本地没有改动时自动快进更新。
+
+</details>
+
+<details>
+<summary><b>已经有本地 Markdown 题库？</b></summary>
+
+把 `config.json` 的 `notesDir` 指向题库所在目录、`knowledgeFile` / `postsFile` 填题库文件名，然后用下面的脚本把这个目录初始化成 Git 仓库并推到一个新的 GitHub 私有仓库（需要 [GitHub CLI](https://cli.github.com/) 已登录）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\setup_notes_sync.ps1 -GitHubRepo <你的用户名>/myNotes
+```
+
+已经建好远端仓库的话，改用 `-RemoteUrl https://github.com/<你的用户名>/myNotes.git`。之后在网页版的 **设置 → 存储与同步** 填这个仓库，点 **测试连接** 即可。
+
+</details>
+
+<details>
+<summary><b>只用其中一端</b></summary>
+
+- **只用网页版 / 手机**：做完第 1–3 步即可，不需要 Node、Python 和本地伴侣。
+- **只用电脑、不要 GitHub**：做第 4 步，但跳过克隆数据仓库：新建 `notes/questions/` 目录，放两个空文件 `knowledge.md` 和 `posts.md`，并把 `config.json` 里的 `sync.enabled` 改成 `false`。
+- **不想部署网页版**：电脑端只做第 4 步也能完整使用，手机端则需要一个能访问的部署地址。
+
+</details>
 
 ## 🗃️ 数据怎么存
 
@@ -233,7 +293,7 @@ powershell -ExecutionPolicy Bypass -File tools\make_shortcuts.ps1
 
 ```powershell
 npm install
-npm run dev          # Vite 热更新，/api 代理到本地伴侣 127.0.0.1:8765
+npm run dev          # Vite 热更新，/api 代理到本地伴侣 127.0.0.1:8790
 npm run typecheck    # TypeScript 类型检查
 npm test             # Vitest：解析、合并、排期等核心逻辑
 npm run build        # 产物输出到 dist/

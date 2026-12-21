@@ -117,16 +117,61 @@ def merge_diary_json(local_text: str, remote_text: str) -> str:
 
     # 1. Entries merged by date (newer importedAt wins)
     entries_by_date: dict[str, dict] = {}
+    source_entries = []
     for src in (a, b):
+        by_date: dict[str, dict] = {}
         for entry in src.get("entries") or []:
             if not isinstance(entry, dict) or not isinstance(entry.get("date"), str):
                 continue
             d = entry["date"]
-            prev = entries_by_date.get(d)
-            entries_by_date[d] = entry if prev is None else _pick_newer(
-                prev, entry, float(prev.get("importedAt") or 0), float(entry.get("importedAt") or 0)
-            )
+            for index in (by_date, entries_by_date):
+                prev = index.get(d)
+                index[d] = entry if prev is None else _pick_newer(
+                    prev, entry, float(prev.get("importedAt") or 0), float(entry.get("importedAt") or 0)
+                )
+        source_entries.append(by_date)
     entries = [entries_by_date[d] for d in sorted(entries_by_date)]
+
+    # Match the web merge: paragraph positions belong to each source entry.
+    for src, by_date in zip((a, b), source_entries):
+        remaps = {}
+        for date, entry in by_date.items():
+            old_paras = entry.get("paras")
+            new_paras = entries_by_date[date].get("paras")
+            if not isinstance(old_paras, list) or not isinstance(new_paras, list) or old_paras == new_paras:
+                continue
+            positions = {}
+            for i, paragraph in enumerate(new_paras):
+                if isinstance(paragraph, str):
+                    positions.setdefault(paragraph, i)
+            remaps[date] = {i: positions[p] for i, p in enumerate(old_paras) if isinstance(p, str) and p in positions}
+
+        for task in src.get("tasks") or []:
+            if not isinstance(task, dict):
+                continue
+            for segment in task.get("segments") or []:
+                refs = segment.get("refs") if isinstance(segment, dict) else None
+                if not isinstance(refs, dict):
+                    continue
+                for date in refs.keys() & remaps.keys():
+                    indices = sorted({remaps[date][i] for i in _int_indices(refs[date]) if i in remaps[date]})
+                    if indices:
+                        refs[date] = indices
+                    else:
+                        del refs[date]
+
+        if remaps and isinstance(src.get("daily"), list):
+            daily = []
+            for cell in src["daily"]:
+                indices = _int_indices(cell.get("paras")) if isinstance(cell, dict) else []
+                remap = remaps.get(str(cell.get("date"))) if indices else None
+                if remap is None:
+                    daily.append(cell)
+                    continue
+                indices = sorted({remap[i] for i in indices if i in remap})
+                if indices:
+                    daily.append(dict(cell, paras=indices))
+            src["daily"] = daily
 
     # 2. Categories merged by id
     cats_by_id: dict[str, dict] = {}
@@ -276,16 +321,16 @@ def check_app_update(repo_dir: Path, remote: str = "origin") -> dict:
         ahead, behind = map(int, _output(_git(repo_dir, "rev-list", "--left-right", "--count", f"HEAD...{target}")).split())
         result.update(checked=True, behind=behind)
         if not behind:
-            return dict(result, message="OfferLib 已是最新版本")
+            return dict(result, message="OfferForge 已是最新版本")
         if ahead or _git(repo_dir, "status", "--porcelain").stdout:
-            return dict(result, skipped=True, message="检测到 OfferLib 有新版本，但本地有未提交改动，已跳过自动更新")
+            return dict(result, skipped=True, message="检测到 OfferForge 有新版本，但本地有未提交改动，已跳过自动更新")
         if upstream.returncode == 0:
             _git(repo_dir, "pull", "--ff-only")
         else:
             _git(repo_dir, "pull", "--ff-only", remote, "main")
-        return dict(result, updated=True, message=f"已自动更新 OfferLib 程序（{behind} 个提交）")
+        return dict(result, updated=True, message=f"已自动更新 OfferForge 程序（{behind} 个提交）")
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        return dict(result, message="无法检查或更新 OfferLib 程序", error=_error(exc))
+        return dict(result, message="无法检查或更新 OfferForge 程序", error=_error(exc))
 
 
 def _now() -> str:
@@ -646,7 +691,7 @@ class GitSyncManager:
                     self.ahead = int(tracking)
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 self._failed({}, exc)
-            self.thread = threading.Thread(target=self._watch_loop, name="OfferLib Git sync", daemon=True)
+            self.thread = threading.Thread(target=self._watch_loop, name="OfferForge Git sync", daemon=True)
             self.thread.start()
 
     def _watch_loop(self) -> None:

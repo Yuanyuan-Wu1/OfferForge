@@ -18,3 +18,10 @@ activity.json
 node_modules/
 dist/
 .vite/
+
+# 本机配置（含本机绝对路径），从 *.example.json 复制后自行填写
+config.json
+projects.json
+
+# 默认的知识库位置：把你的私有笔记仓库 git clone 到这里（它是独立的 git 仓库）
+notes/

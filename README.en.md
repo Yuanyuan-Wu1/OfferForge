@@ -19,7 +19,7 @@
   <img alt="Storage" src="https://img.shields.io/badge/storage-your_private_GitHub_repo-181717?style=flat-square&logo=github&logoColor=white">
   <img alt="BYOK" src="https://img.shields.io/badge/LLM-BYOK_·_DeepSeek_default-4D6BFE?style=flat-square">
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-yellow?style=flat-square"></a>
-  <img alt="Tests" src="https://img.shields.io/badge/tests-32_vitest_·_23_unittest-2ea44f?style=flat-square">
+  <img alt="Tests" src="https://img.shields.io/badge/tests-36_vitest_·_23_unittest-2ea44f?style=flat-square">
 </p>
 
 [Highlights](#-highlights) ·
@@ -127,60 +127,120 @@ The full [DiaryLens](https://github.com/zaughterCoding/DiaryLens) module is buil
 
 <img src="docs/screenshots/mobile.webp" alt="Mobile: library list, card grading and DiaryLens stats" width="100%">
 
-On narrow screens OfferForge switches to a bottom-tab layout with thumb-sized buttons and respects the iPhone safe areas. Open it in Safari and choose "Share → Add to Home Screen" to get a standalone app icon.
+On narrow screens OfferForge switches to a bottom-tab layout with thumb-sized buttons and respects the iPhone safe areas. Open it in Safari and choose "Share → Add to Home Screen" (Chrome "Install app" on Android) to get a standalone app icon. See [Quick start](#-quick-start) for setup.
 
 Review a few cards on your commute, and the same records are waiting on your desktop.
 
 ## 🚀 Quick start
 
-### Option 1: deploy your own web app (recommended)
+The recommended setup is **one entry point on your phone and one on your computer, sharing one private GitHub repository**:
 
-OfferForge is a static site and can be deployed for free on Cloudflare Pages, GitHub Pages, Vercel and similar hosts. With Cloudflare Pages:
+- **Phone (and any browser)**: open the web app you deployed yourself. It reads and writes the private repo through the GitHub API, and you can add it to your home screen as an app.
+- **Computer**: run the local companion, which reads and writes a local clone of the same repo. It commits and pushes your changes automatically, and pulls the reviews you made on your phone on start and while running.
+
+After the four steps below, both sides see the same library, review history and journal. If you only want one of them, see the notes at the end of this section.
+
+### Requirements
+
+| For | You need |
+|---|---|
+| Web app + phone | A GitHub account; Cloudflare Pages (or GitHub Pages, Vercel or any static host) |
+| Desktop companion | [Node.js](https://nodejs.org/) 18+, [Python](https://www.python.org/) 3.9+, [Git](https://git-scm.com/). Windows gets the full experience (no console window, Edge app window); on macOS / Linux run `python server.py --open` |
+| AI features (optional) | An API key for DeepSeek or any OpenAI-compatible endpoint; spoken answers need an Alibaba Cloud Bailian key (desktop only) |
+
+### Step 1: deploy your own web app
+
+OfferForge is a static site and can be deployed for free. With Cloudflare Pages:
 
 1. Fork this repository.
 2. Cloudflare Dashboard → **Workers & Pages** → **Create** → **Pages** → connect your fork.
 3. Set the build command to `npm run build` and the output directory to `dist`, then deploy.
 
-The first visit opens **demo mode**, so you can try the library, cards, import, projects and journal right away.
+You get an address like `https://<project>.pages.dev`. The first visit opens **demo mode**, so you can try the library, cards, import, projects and journal right away.
 
-### Option 2: connect your private GitHub repo
+### Step 2: create your private data repo
 
-1. Create a **private** repository on GitHub (for example `myNotes`).
+1. Create a **private** repository on GitHub (for example `myNotes`); no need to add a README.
 2. Create a **fine-grained personal access token** limited to that repository with only **Contents: Read and write**.
-3. In OfferForge open **设置 (Settings) → 存储与同步 (Storage & sync)**, choose **GitHub 私有仓库 (private GitHub repo)** and enter `owner/repo`, the branch and the token.
-   - Empty repo: click **一键初始化空私有仓库** to create the standard layout.
+3. In the web app open **设置 (Settings) → 存储与同步 (Storage & sync)**, choose **GitHub 私有仓库 (private GitHub repo)** and enter `owner/repo`, the branch (`main`) and the token.
+   - Empty repo: click **一键初始化空私有仓库** to create the standard layout (see [Where your data lives](#-where-your-data-lives)).
    - Existing library: click **测试连接** (test connection); common paths such as `questions/knowledge.md` are detected automatically.
 4. (Optional) Under **设置 → 模型配置 (Model)** enter a DeepSeek or other API key to unlock grading, import, project analysis and journal analysis.
 
+### Step 3: install on your phone
+
+1. Open the address from step 1 in your phone's browser and enter the same repo, token and model key as in step 2.
+2. On iPhone, use Safari → **Share → Add to Home Screen**; on Android, use Chrome → **Add to Home screen** or **Install app**.
+
 > [!TIP]
-> The token and API key are stored only in this browser's local storage and are never uploaded to any server. Enter them once on each device. With the local companion, the model settings (including the API key) are also written to the companion's `secrets.json` (git-ignored) and restored on startup, so changing the port or browser does not lose them.
+> The token and API key are stored only in this browser's local storage and are never uploaded to any server, so **enter them once on every device and browser**.
 
-### Option 3: desktop companion
+### Step 4: desktop companion
 
-If you prefer editing Markdown on your computer with an editor or Claude Code, run the local companion. It adds:
-
-- direct reads and writes to your local library folder, with the page refreshing when files change;
-- debounced automatic `git commit` and `git push` after `.md` edits, `git pull` on start and a final push on exit;
-- automatic merging of journal and activity-log conflicts;
-- Alibaba Cloud Bailian streaming speech recognition for spoken answers.
+On top of the web app, the companion adds direct reads and writes to your local Markdown (edit with any editor or Claude Code and the page refreshes), debounced automatic `git commit` / `git push`, automatic merging of journal and activity-log conflicts, and Alibaba Cloud Bailian streaming speech recognition.
 
 ```powershell
-git clone https://github.com/zaughterCoding/OfferForge.git
+# 1. Download and build OfferForge
+git clone https://github.com/<your-name>/OfferForge.git
 cd OfferForge
 npm install
 npm run build
 
-copy config.example.json config.json      # set your library folder
-copy secrets.example.json secrets.json    # optional: DeepSeek / Bailian keys
+# 2. Clone your private data repo from step 2 into notes/ (already in .gitignore)
+git clone https://github.com/<your-name>/myNotes.git notes
 
+# 3. Copy the config files
+copy config.example.json config.json
+copy secrets.example.json secrets.json    # optional: DeepSeek / Bailian keys, or fill them in later under Model settings
+
+# 4. Start
 python server.py --open
 ```
 
-On Windows you can create desktop and Start-menu shortcuts. They launch without a console window, and the app window shares one taskbar button with the pinned shortcut:
+`config.example.json` already points at `notes/`: `repoDir` is the data repo root and `notesDir` + `knowledgeFile` is the question bank (`notes/questions/knowledge.md`). If your data repo lives elsewhere or uses different paths, change these fields (absolute paths work).
+
+Make sure `git push` inside `notes` works without typing a password (Git Credential Manager, bundled with Git for Windows, or an SSH key), otherwise automatic pushes will fail.
+
+The browser opens in local-companion mode automatically; no GitHub token is needed there. The model settings (including the API key) are written to `secrets.json` in this folder (git-ignored) and restored on startup, so changing the port or browser does not lose them.
+
+On Windows you can create shortcuts (one in the project folder and one in the Start menu, plus a "停止 OfferForge" stop shortcut). They launch without a console window and open an Edge app window (or your default browser without Edge), which shares one taskbar button with the pinned shortcut:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\make_shortcuts.ps1
 ```
+
+<details>
+<summary><b>How the two sides stay in sync</b></summary>
+
+- **Changes on the computer**: reviews and imports in the web page, or direct `.md` edits in an editor, are committed and pushed to the private repo after a few seconds of debounce, with a final push on exit.
+- **Changes on the phone**: reviews are written straight to the private repo through the GitHub API.
+- **The computer picks up phone changes**: the companion pulls on start and checks the remote every 5 minutes while running (`sync.remotePollSeconds`).
+- Reviews only merge the `- 复习：` and `- 状态：` lines of the target question, the journal merges by date and the activity log by event, so using both at once does not overwrite anything.
+- With `sync.checkAppUpdate` on, launching from the shortcut also checks OfferForge itself for new commits and fast-forwards when you have no local changes.
+
+</details>
+
+<details>
+<summary><b>Already have a local Markdown library?</b></summary>
+
+Point `notesDir` in `config.json` at the folder with your question bank and set `knowledgeFile` / `postsFile`, then turn that folder into a Git repo and push it to a new private GitHub repo (requires a signed-in [GitHub CLI](https://cli.github.com/)):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\setup_notes_sync.ps1 -GitHubRepo <your-name>/myNotes
+```
+
+If the remote repo already exists, use `-RemoteUrl https://github.com/<your-name>/myNotes.git` instead. Then enter that repo under **设置 → 存储与同步** in the web app and click **测试连接**.
+
+</details>
+
+<details>
+<summary><b>Using only one side</b></summary>
+
+- **Web / phone only**: steps 1–3 are enough; no Node, Python or companion needed.
+- **Computer only, no GitHub**: do step 4 but skip cloning the data repo. Create `notes/questions/` with two empty files, `knowledge.md` and `posts.md`, and set `sync.enabled` to `false` in `config.json`.
+- **No web deployment**: step 4 alone gives you the full desktop experience; the phone needs a reachable deployment.
+
+</details>
 
 ## 🗃️ Where your data lives
 
@@ -238,7 +298,7 @@ Set `library.root` in `workspace.json` to your library folder (for example `题�
 
 ```powershell
 npm install
-npm run dev          # Vite dev server; /api is proxied to the companion at 127.0.0.1:8765
+npm run dev          # Vite dev server; /api is proxied to the companion at 127.0.0.1:8790
 npm run typecheck    # TypeScript type check
 npm test             # Vitest: parsing, merging, scheduling and other core logic
 npm run build        # output in dist/
