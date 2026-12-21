@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OfferForge 推广动画</title>
+<link rel="icon" href="icon.png">
+<style>
+  body { margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; place-content: center; justify-items: center; gap: 16px; background: #05080d; color: #aab5c7; font: 15px/1.6 system-ui, sans-serif; }
+  video { display: block; width: min(100vw, 1280px, 150vh); aspect-ratio: 16 / 9; background: #000; }
+  a { color: #61b5ff; margin: 0 10px; }
+</style>
+</head>
+<body>
+<video id="v" controls playsinline poster="promo-poster.webp"></video>
+<div id="s" role="status">正在加载视频…</div>
+<nav><a href="https://github.com/zaughterCoding/OfferForge">GitHub</a><a href="./">打开 OfferForge</a></nav>
+<script>
+// 静态托管不支持分段请求，iPhone 无法直接播放 mp4：先整段下载，再从内存播放
+const v = document.getElementById("v"), s = document.getElementById("s");
+(async () => {
+  try {
+    const res = await fetch("promo.mp4");
+    if (!res.ok) throw new Error(res.status);
+    const total = +res.headers.get("content-length"), reader = res.body.getReader(), parts = [];
+    let got = 0;
+    for (let r; !(r = await reader.read()).done;) {
+      parts.push(r.value); got += r.value.length;
+      if (total) s.textContent = `正在加载视频… ${Math.min(100, Math.round(got / total * 100))}%`;
+    }
+    v.src = URL.createObjectURL(new Blob(parts, { type: "video/mp4" }));
+    s.textContent = "点击播放（50 秒，有配乐）";
+  } catch {
+    v.src = "promo.mp4"; s.textContent = "加载不完整，可以刷新重试";
+  }
+})();
+</script>
+</body>
+</html>

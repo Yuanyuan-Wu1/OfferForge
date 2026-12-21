@@ -20,6 +20,7 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith("/api/")) return;
+  if (url.pathname.endsWith(".mp4")) return; // 视频直接走网络，不占离线缓存
 
   const isStatic = /\.(png|jpe?g|svg|ico|webp|woff2?)$/i.test(url.pathname);
   event.respondWith(isStatic ? cacheFirst(req) : networkFirst(req));

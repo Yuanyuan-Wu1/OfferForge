@@ -34,6 +34,12 @@
 
 <br>
 
+<a href="https://offerlib.pages.dev/promo"><img src="docs/promo/preview.webp" alt="OfferForge 推广动画预览，点击观看完整视频" width="100%"></a>
+
+<sub><a href="https://offerlib.pages.dev/promo">▶ 观看完整视频（50 秒，有配乐）</a></sub>
+
+<br><br>
+
 <img src="docs/screenshots/hero.webp" alt="OfferForge 电脑端三栏题库与手机端卡片复习" width="100%">
 
 <sub>电脑端是三栏工作台，手机端是底部导航的独立 App。两端是同一套代码，数据都在你自己的 GitHub 私有仓库里。</sub>

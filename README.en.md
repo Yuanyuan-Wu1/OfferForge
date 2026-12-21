@@ -34,6 +34,12 @@
 
 <br>
 
+<a href="https://offerlib.pages.dev/promo"><img src="docs/promo/preview.webp" alt="OfferForge promo preview, click to watch the full video" width="100%"></a>
+
+<sub><a href="https://offerlib.pages.dev/promo">▶ Watch the full video (50 s, with music, in Chinese)</a></sub>
+
+<br><br>
+
 <img src="docs/screenshots/hero.webp" alt="OfferForge: three-pane question library on desktop and card review on a phone" width="100%">
 
 <sub>A three-pane workspace on desktop and a standalone app with a bottom tab bar on mobile. One codebase, and all data lives in your own private GitHub repo.</sub>
